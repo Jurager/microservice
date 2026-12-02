@@ -176,7 +176,9 @@ class IncludeLoader
             }
         }
 
-        $node->relationships[$name] = ['many' => $many, 'resources' => $children];
+        if ($this->renders($node, $name)) {
+            $node->relationships[$name] = ['many' => $many, 'resources' => $children];
+        }
 
         return $children;
     }
@@ -343,6 +345,20 @@ class IncludeLoader
 
     private function resolver(JsonApiResource $resource, string $name): mixed
     {
+        return $this->declared($resource)[$name] ?? null;
+    }
+
+    /** An eagerRelations() expansion the client did not request reaches the document only when the resource declares it. */
+    private function renders(ResourceNode $node, string $name): bool
+    {
+        $path = $node->path === '' ? $name : $node->path.'.'.$name;
+
+        return isset($this->requested[$path]) || array_key_exists($name, $this->declared($node->resource));
+    }
+
+    /** @return array<string, mixed> */
+    private function declared(JsonApiResource $resource): array
+    {
         $class = $resource::class;
 
         if (! array_key_exists($class, $this->relationships)) {
@@ -350,10 +366,8 @@ class IncludeLoader
             $this->relationships[$class] = array_any($declared, static fn (mixed $resolver): bool => $resolver instanceof Closure) ? null : $declared;
         }
 
-        $relationships = $this->relationships[$class]
+        return $this->relationships[$class]
             ?? ($this->callbacks[$class.':'.spl_object_id($resource->resource)] ??= $this->declaredRelationships($resource));
-
-        return $relationships[$name] ?? null;
     }
 
     /** @return array<string, mixed> */

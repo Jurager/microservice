@@ -88,6 +88,20 @@ class RequestedIncludesTest extends TestCase
         $this->assertCount(2, $body['included'][0]['relationships']['values']['data']);
     }
 
+    public function test_undeclared_eager_relation_expansions_are_loaded_but_not_included(): void
+    {
+        IncludeEntity::$expanded = true;
+        $request = Request::create('/entities?include=parent');
+        app()->instance('request', $request);
+        $models = IncludeEntity::query()->whereNotNull('parent_id')->get();
+
+        $body = ParentOnlyEntityResource::collection($models)->toResponse($request)->getData(true);
+
+        $this->assertSame(['includeEntity'], array_column($body['included'], 'type'));
+        $this->assertArrayNotHasKey('relationships', $body['included'][0]);
+        $this->assertTrue($models->first()->parent->relationLoaded('values'));
+    }
+
     public function test_nested_models_keep_declared_include_expansions_without_serialization_queries(): void
     {
         IncludeEntity::$expandDefinitions = true;
@@ -343,6 +357,14 @@ class IncludeValueResource extends JsonApiResource
     public function toAttributes(Request $request): array
     {
         return ['code' => $this->code];
+    }
+}
+
+class ParentOnlyEntityResource extends IncludeEntityResource
+{
+    public function toRelationships(Request $request): array
+    {
+        return ['parent' => self::class];
     }
 }
 
