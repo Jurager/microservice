@@ -6,11 +6,13 @@ namespace Jurager\Microservice\Bus;
 
 use Illuminate\Contracts\Cache\Repository as Cache;
 use Illuminate\Contracts\Container\Container;
+use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Queue\Worker as QueueWorker;
 use Illuminate\Support\Facades\Facade;
 use Jurager\Microservice\Bus\Contracts\MessageHandler;
 use Jurager\Microservice\Bus\Contracts\WorkerOutput;
+use Jurager\Microservice\Events\MessageHandled;
 use PhpAmqpLib\Channel\AMQPChannel;
 use PhpAmqpLib\Exception\AMQPBasicCancelException;
 use PhpAmqpLib\Exception\AMQPConnectionClosedException;
@@ -54,6 +56,7 @@ class Worker
         private readonly LoggerInterface $logger,
         private readonly Container $container,
         private readonly Cache $cache,
+        private readonly Dispatcher $events,
     ) {
         $this->options = new WorkerOptions();
         $this->output = new NullWorkerOutput();
@@ -300,12 +303,15 @@ class Worker
         }
 
         $elapsed = intdiv(hrtime(true) - $started, 1_000_000);
+        $queued = is_subclass_of($class, ShouldQueue::class);
 
         if ($handled) {
-            $this->output->message('DONE', $type, (is_subclass_of($class, ShouldQueue::class) ? 'queued' : 'sync')." → $class ({$elapsed}ms)", 'info');
+            $this->output->message('DONE', $type, ($queued ? 'queued' : 'sync')." → $class ({$elapsed}ms)", 'info');
         } else {
             $this->output->message('FAIL', $type, $this->topology->deadLettering() ? "$class → DLQ" : "$class — discarded (DLQ off)", 'error');
         }
+
+        $this->events->dispatch(new MessageHandled($type, $class, $queued, $elapsed, $handled));
 
         $this->resetScope();
 

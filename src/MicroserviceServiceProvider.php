@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Jurager\Microservice;
 
+use Illuminate\Console\Events\CommandStarting;
 use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Contracts\Cache\LockProvider;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
@@ -40,6 +41,10 @@ use Jurager\Microservice\Http\Middleware\Idempotency;
 use Jurager\Microservice\Http\Middleware\JsonApiPagination;
 use Jurager\Microservice\Http\Middleware\TrustPeer;
 use Jurager\Microservice\JsonApi\ResponseError;
+use Jurager\Microservice\Logs\LogChannels;
+use Jurager\Microservice\Logs\LogHandler;
+use Jurager\Microservice\Logs\LogStore;
+use Jurager\Microservice\Logs\Recorder;
 use Jurager\Microservice\Manifest\ManifestRepository;
 use Jurager\Microservice\Queue\WorkerHeartbeat;
 use Jurager\Microservice\Signing\Signer;
@@ -76,6 +81,8 @@ class MicroserviceServiceProvider extends ServiceProvider
         $this->app->singleton(Listener::class);
         $this->app->singleton(HandlerDiscovery::class);
         $this->app->singleton(ConnectionFactory::class);
+        $this->app->singleton(LogStore::class);
+        $this->app->singleton(LogChannels::class);
         $this->app->when(HealthChecker::class)->needs('$checks')->give(
             static fn (Application $app): array => array_map($app->make(...), (array) config('microservice.health.checks', [])),
         );
@@ -130,6 +137,7 @@ class MicroserviceServiceProvider extends ServiceProvider
         $this->registerOptimize();
         $this->registerGatewayRefresh();
         $this->registerWorkerHeartbeat();
+        $this->registerLogs();
 
         $this->registerAbout();
 
@@ -312,6 +320,49 @@ class MicroserviceServiceProvider extends ServiceProvider
         }
 
         (new WorkerHeartbeat($path))->subscribe($this->app['events']);
+    }
+
+    /**
+     * Keep the application log, queries, jobs, tasks and service calls in the log store.
+     */
+    protected function registerLogs(): void
+    {
+        if (! config('microservice.logs.enabled')) {
+            return;
+        }
+
+        $this->registerLogChannel();
+        $this->app->make(Recorder::class)->subscribe($this->app['events']);
+
+        $this->app['events']->listen(CommandStarting::class, function (CommandStarting $event): void {
+            $this->app->make(LogStore::class)->runs((string) $event->command);
+        });
+    }
+
+    /**
+     * Keep the records of the default stack channel in the log store as well.
+     */
+    private function registerLogChannel(): void
+    {
+        config(['logging.channels.microservice' => [
+            'driver' => 'monolog',
+            'handler' => LogHandler::class,
+            'formatter' => 'default',
+            'level' => config('microservice.logs.level', 'debug'),
+        ]]);
+
+        $default = (string) config('logging.default');
+        $channels = (array) config("logging.channels.$default.channels", []);
+
+        if (config("logging.channels.$default.driver") !== 'stack' || in_array('microservice', $channels, true)) {
+            return;
+        }
+
+        config(["logging.channels.$default.channels" => ['microservice', ...$channels]]);
+
+        if ($this->app->resolved('log')) {
+            $this->app['log']->forgetChannel($default);
+        }
     }
 
     /**

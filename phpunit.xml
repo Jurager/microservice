@@ -18,4 +18,8 @@
             <directory>src</directory>
         </include>
     </source>
+
+    <php>
+        <env name="SERVICE_LOGS_ENABLED" value="false"/>
+    </php>
 </phpunit>

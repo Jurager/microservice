@@ -6,11 +6,13 @@ namespace Jurager\Microservice\Bus;
 
 use DateTimeInterface;
 use Illuminate\Container\Attributes\Config;
+use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Database\ConnectionResolverInterface;
 use Illuminate\Support\Carbon;
 use Illuminate\Support\Facades\Context;
 use Illuminate\Support\Str;
 use JsonException;
+use Jurager\Microservice\Events\MessagePublished;
 use Jurager\Microservice\Signing\Signer;
 use PhpAmqpLib\Exception\AMQPExceptionInterface;
 use PhpAmqpLib\Message\AMQPMessage;
@@ -34,6 +36,7 @@ readonly class MessageBus
         private Connection $connection,
         private LoggerInterface $logger,
         private ConnectionResolverInterface $db,
+        private Dispatcher $events,
         #[Config('microservice.bus.enabled', true)] private bool $enabled = true,
         #[Config('microservice.name', 'app')] private string $service = 'app',
         #[Config('microservice.bus.publish_attempts', 2)] private int $attempts = 2,
@@ -120,8 +123,6 @@ readonly class MessageBus
         for ($attempt = 1; ; $attempt++) {
             try {
                 $this->send($type, $envelope);
-
-                return;
             } catch (Throwable $e) {
                 $this->connection->close();
 
@@ -134,7 +135,13 @@ readonly class MessageBus
                 }
 
                 $this->logger->warning('MessageBus: retrying on a new connection', ['type' => $type, 'error' => $e->getMessage()]);
+
+                continue;
             }
+
+            $this->events->dispatch(new MessagePublished($type, (string) $envelope['id']));
+
+            return;
         }
     }
 

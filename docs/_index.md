@@ -38,4 +38,8 @@ Start with [installation](installation.md) and [signing credentials](certificate
 - [Handling events](handling-events.md)
 - [Running the listener](running-listener.md)
 
+## Logs
+
+- [Reading service logs](logs.md)
+
 See the [changelog](../CHANGELOG.md) for upgrade notes.

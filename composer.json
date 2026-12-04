@@ -24,6 +24,7 @@
         "illuminate/console": "^13.37",
         "illuminate/database": "^13.37",
         "illuminate/http": "^13.37",
+        "illuminate/log": "^13.37",
         "illuminate/queue": "^13.37",
         "illuminate/routing": "^13.37",
         "illuminate/support": "^13.37",

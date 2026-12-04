@@ -404,4 +404,47 @@ return [
         'heartbeat' => env('QUEUE_WORKER_HEARTBEAT'),
     ],
 
+    'logs' => [
+
+        /*
+         * Keep the latest log records of the service in Redis, readable through
+         * /microservice/logs: the application log, queries, jobs, scheduled tasks
+         * and calls between services. Off in tests.
+         */
+        'enabled' => env('SERVICE_LOGS_ENABLED', env('APP_ENV') !== 'testing'),
+
+        /*
+         * The Redis connection the records are kept in.
+         */
+        'connection' => env('SERVICE_LOGS_REDIS_CONNECTION', 'default'),
+
+        /*
+         * The number of latest records kept for each type.
+         */
+        'max_records' => (int) env('SERVICE_LOGS_MAX_RECORDS', 1000),
+
+        /*
+         * The lowest level kept.
+         */
+        'level' => env('LOG_LEVEL', 'debug'),
+
+        /*
+         * Queries taking at least this many milliseconds are kept as warnings,
+         * faster ones as debug messages.
+         */
+        'slow_query' => (int) env('SERVICE_LOGS_SLOW_QUERY', 100),
+
+        /*
+         * The component recorded for processes started by these commands. Other
+         * commands are recorded by name, and web requests as "app".
+         */
+        'components' => [
+            'octane:start' => 'app',
+            'queue:work' => 'worker',
+            'microservice:listen' => 'listener',
+            'schedule:work' => 'scheduler',
+            'schedule:run' => 'scheduler',
+        ],
+    ],
+
 ];

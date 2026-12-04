@@ -12,6 +12,7 @@ A Laravel package for secure communication between microservices.
 - Gateway routes
 - JSON:API resources and responses
 - RabbitMQ events
+- Service logs readable from a gateway
 
 ```php
 use Jurager\Microservice\Facades\Microservice;
