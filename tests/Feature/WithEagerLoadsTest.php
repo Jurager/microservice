@@ -158,4 +158,9 @@ class VariantPostResource extends JsonApiResource
     {
         return 'variantPost';
     }
+
+    public function toRelationships(Request $request): array
+    {
+        return ['values'];
+    }
 }

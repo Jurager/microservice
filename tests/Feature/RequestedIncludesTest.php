@@ -13,6 +13,7 @@ use Illuminate\Http\Resources\JsonApi\AnonymousResourceCollection;
 use Illuminate\Http\Resources\JsonApi\JsonApiResource;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Schema;
+use Jurager\Microservice\Exceptions\UnknownIncludeException;
 use Jurager\Microservice\JsonApi\Concerns\WithEagerIncludes;
 use Jurager\Microservice\JsonApi\Contracts\DefinesEagerRelations;
 use Jurager\Microservice\JsonApi\Contracts\ProvidesEagerLoads;
@@ -208,6 +209,28 @@ class RequestedIncludesTest extends TestCase
         $this->assertSame(1, (int) $models->last()->parent->id);
     }
 
+    public function test_a_method_the_resource_does_not_declare_is_never_called(): void
+    {
+        foreach (['purge', 'parent.purge', 'save'] as $include) {
+            try {
+                $this->response('include='.$include);
+                $this->fail('The include was accepted: '.$include);
+            } catch (UnknownIncludeException) {
+            }
+        }
+
+        $this->assertSame(2, IncludeEntity::query()->count());
+    }
+
+    public function test_a_relation_the_resource_does_not_declare_is_rejected(): void
+    {
+        app()->instance('request', Request::create('/entities?include=values'));
+
+        $this->expectException(UnknownIncludeException::class);
+
+        ParentOnlyEntityResource::collection(IncludeEntity::query()->get());
+    }
+
     public function test_different_related_resource_types_receive_different_fieldsets(): void
     {
         $this->response('include=parent.values&fields[includeEntity]=name&fields[includeValue]=code');
@@ -250,6 +273,11 @@ class IncludeEntity extends Model implements DefinesEagerRelations, ProvidesEage
     public function values(): HasMany
     {
         return $this->hasMany(IncludeValue::class, 'entity_id');
+    }
+
+    public function purge(): void
+    {
+        self::query()->delete();
     }
 
     public static function eagerRelations(): array

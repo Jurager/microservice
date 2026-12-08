@@ -10,12 +10,18 @@ Use the package to serve compound JSON:API documents, sparse fieldsets, paginati
 Add `WithEagerIncludes` to batch-load requested relations and avoid duplicate included resources:
 
 ```php
+use Illuminate\Http\Request;
 use Illuminate\Http\Resources\JsonApi\JsonApiResource;
 use Jurager\Microservice\JsonApi\Concerns\WithEagerIncludes;
 
 class ProductResource extends JsonApiResource
 {
     use WithEagerIncludes;
+
+    public function toRelationships(Request $request): array
+    {
+        return ['categories' => CategoryResource::class];
+    }
 }
 ```
 
@@ -23,7 +29,7 @@ class ProductResource extends JsonApiResource
 return ProductResource::collection(Product::query()->paginate());
 ```
 
-An include that names no relation of the model is rejected with `UnknownIncludeException` (`400`).
+A client may include only what `toRelationships()` declares, at every level of the path. Anything else is rejected with `UnknownIncludeException` (`400`).
 
 A collection may hold resources of several types. Wrap each model in its own resource and collect them as they are:
 
@@ -35,7 +41,7 @@ $items = $paginator->through(fn (Model $item) => $item instanceof Service ? new 
 return new ResourceCollection($items, JsonApiResource::class, [Product::class, Service::class]);
 ```
 
-In such a document an include applies to the models that have the relation, and is rejected only when none of them has it. Name every model of the collection: a page may hold only some of them, and without the list an include of a missing one is rejected.
+In such a document an include applies to the models that have the relation, whose resources have to declare it, and is rejected only when none of them has it. Name every model of the collection: a page may hold only some of them, and without the list an include of a missing one is rejected.
 
 ## Model contracts
 

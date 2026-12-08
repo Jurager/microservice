@@ -117,6 +117,11 @@ class TestFilterablePost extends Model implements FiltersIncludedRelations
 class TestFilterablePostResource extends JsonApiResource
 {
     use WithEagerIncludes;
+
+    public function toRelationships(Request $request): array
+    {
+        return ['values'];
+    }
 }
 
 class TestPlainPostValue extends Model
@@ -145,4 +150,9 @@ class TestPlainPost extends Model
 class TestPlainPostResource extends JsonApiResource
 {
     use WithEagerIncludes;
+
+    public function toRelationships(Request $request): array
+    {
+        return ['values'];
+    }
 }

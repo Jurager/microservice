@@ -238,9 +238,29 @@ class TestPostValue extends Model
 class TestPostResource extends JsonApiResource
 {
     use WithEagerIncludes;
+
+    public function toRelationships(Request $request): array
+    {
+        return ['values' => TestPostValueResource::class];
+    }
+}
+
+class TestPostValueResource extends JsonApiResource
+{
+    use WithEagerIncludes;
+
+    public function toRelationships(Request $request): array
+    {
+        return ['tag' => TestTagResource::class];
+    }
 }
 
 class TestTagResource extends JsonApiResource
 {
     use WithEagerIncludes;
+
+    public function toRelationships(Request $request): array
+    {
+        return ['label'];
+    }
 }

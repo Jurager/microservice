@@ -233,6 +233,16 @@ class IncludeLoader
 
         $this->prepare($models, $sample->resource, array_keys($sample->tree), $sample->path === '');
         $models->withRelationshipAutoloading();
+
+        // loadMissing() calls the model method behind each name, so a client may only name declared relationships.
+        foreach (array_keys($sample->tree) as $name) {
+            $path = $sample->path === '' ? (string) $name : $sample->path.'.'.$name;
+
+            if (isset($this->requested[$path]) && ! array_key_exists($name, $this->declared($sample->resource))) {
+                throw new UnknownIncludeException($path);
+            }
+        }
+
         $models->loadMissing(array_keys($sample->tree));
 
         // Prepare related models before callbacks read the values their eager loads replace.
