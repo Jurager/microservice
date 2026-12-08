@@ -16,7 +16,7 @@ class LogStore
 {
     private readonly string $host;
 
-    private ?string $component = null;
+    private ?string $component;
 
     /**
      * @param  int  $maxRecords  Records kept for each type.
@@ -29,6 +29,7 @@ class LogStore
         #[Config('microservice.logs.components', [])] private readonly array $components = [],
     ) {
         $this->host = (string) gethostname();
+        $this->component = getenv('SERVICE_LOGS_COMPONENT') ?: null;
     }
 
     /**
@@ -113,11 +114,19 @@ class LogStore
     }
 
     /**
-     * Name the component of this process after the first command it runs.
+     * Name the component of this process after the first command it runs. The commands the
+     * process starts, such as scheduled tasks, inherit the name from its environment.
      */
     public function runs(string $command): void
     {
-        $this->component ??= $this->components[$command] ?? $command;
+        if ($this->component !== null) {
+            return;
+        }
+
+        $this->component = $this->components[$command] ?? $command;
+
+        putenv("SERVICE_LOGS_COMPONENT={$this->component}");
+        $_ENV['SERVICE_LOGS_COMPONENT'] = $_SERVER['SERVICE_LOGS_COMPONENT'] = $this->component;
     }
 
     private static function key(LogType $type): string

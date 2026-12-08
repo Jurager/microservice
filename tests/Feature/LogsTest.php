@@ -60,6 +60,14 @@ class LogsTest extends TestCase
         $app->instance(Redis::class, $this->redis = new ArrayRedis());
     }
 
+    protected function tearDown(): void
+    {
+        putenv('SERVICE_LOGS_COMPONENT');
+        unset($_ENV['SERVICE_LOGS_COMPONENT'], $_SERVER['SERVICE_LOGS_COMPONENT']);
+
+        parent::tearDown();
+    }
+
     /** @return list<array<string, mixed>> The records of the type, oldest first. */
     private function records(LogType $type): array
     {

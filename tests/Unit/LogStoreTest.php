@@ -23,9 +23,17 @@ class LogStoreTest extends TestCase
         $this->redis = new ArrayRedis();
     }
 
+    protected function tearDown(): void
+    {
+        putenv('SERVICE_LOGS_COMPONENT');
+        unset($_ENV['SERVICE_LOGS_COMPONENT'], $_SERVER['SERVICE_LOGS_COMPONENT']);
+
+        parent::tearDown();
+    }
+
     private function store(int $maxRecords = 1000): LogStore
     {
-        return new LogStore($this->redis, 'default', $maxRecords, ['queue:work' => 'worker']);
+        return new LogStore($this->redis, 'default', $maxRecords, ['queue:work' => 'worker', 'schedule:run' => 'scheduler']);
     }
 
     /** @param  array<string, mixed>  $extra */
@@ -123,11 +131,24 @@ class LogStoreTest extends TestCase
         $store->runs('scout:import');
 
         $this->assertSame('worker', $store->origin()['component']);
+    }
 
-        $other = $this->store();
-        $other->runs('migrate');
+    public function test_commands_started_by_a_process_keep_its_component(): void
+    {
+        $this->store()->runs('schedule:run');
 
-        $this->assertSame('migrate', $other->origin()['component']);
+        $task = $this->store();
+        $task->runs('payments:sync');
+
+        $this->assertSame('scheduler', $task->origin()['component']);
+    }
+
+    public function test_a_command_started_on_its_own_is_named_as_it_is(): void
+    {
+        $store = $this->store();
+        $store->runs('migrate');
+
+        $this->assertSame('migrate', $store->origin()['component']);
     }
 
     public function test_a_query_survives_the_way_through_a_request(): void
