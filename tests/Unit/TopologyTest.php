@@ -91,6 +91,29 @@ class TopologyTest extends TestCase
         $this->topology()->declareQueue($main, 'oms.order.created');
     }
 
+    public function test_unbinding_a_type_drops_only_its_binding(): void
+    {
+        [$main, $sides] = $this->channels(new RecordingChannel());
+
+        $this->topology()->unbind($main, 'oms.order.created');
+
+        $this->assertSame([
+            ['queue_unbind', 'ams.oms.order.created', 'events', 'oms.order.created'],
+        ], $sides[0]->calls, 'The queue and its dead-letter queue stay.');
+        $this->assertTrue($sides[0]->closed);
+        $this->assertSame([], $main->calls);
+    }
+
+    public function test_a_refused_unbinding_leaves_the_consuming_channel_alone(): void
+    {
+        [$main, $sides] = $this->channels(new RecordingChannel(['queue_unbind ams.oms.order.created' => 404]));
+
+        $this->topology()->unbind($main, 'oms.order.created');
+
+        $this->assertTrue($sides[0]->closed);
+        $this->assertSame([], $main->calls);
+    }
+
     private function topology(): Topology
     {
         return new Topology('ams', 'events', true, 'events.dlx');

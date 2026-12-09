@@ -104,6 +104,7 @@ class ListenCommand extends Command
             backoff: (int) $this->option('backoff'),
             heartbeat: ((string) $this->option('heartbeat')) ?: null,
             rescan: max(0, (int) $this->option('rescan')),
+            unbindInactive: (bool) config('microservice.bus.unbind_inactive', false),
         );
     }
 }

@@ -41,6 +41,8 @@ php artisan microservice:listen --rescan=30
 
 The interval is in seconds; `0` disables rescanning. The listener rechecks known handlers rather than discovering new classes. Restart it when deploying new handlers.
 
+A type that no handler reports any more stops being consumed, but its queue stays bound to the exchange, so events keep piling up in it until a handler reports the type again. Set `MESSAGE_BUS_UNBIND_INACTIVE=true` to unbind such a queue instead: events published while the type is inactive are not delivered to the service, the queue keeps the messages it already holds, and the type is bound again as soon as a handler reports it. A type dropped while no listener is running keeps its binding.
+
 ## Liveness
 
 Write a heartbeat file so your process monitor can check the listener:

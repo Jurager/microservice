@@ -204,7 +204,7 @@ class Worker
     }
 
     /**
-     * Refresh changed subscriptions, preserving queues for inactive event types.
+     * Refresh changed subscriptions, keeping the queues of inactive event types and unbinding them only on request.
      *
      * @param  list<class-string<MessageHandler>>  $classes
      * @param  array<string, non-empty-list<class-string<MessageHandler>>>  $handlers
@@ -229,6 +229,12 @@ class Worker
 
         foreach (array_keys($removed + $changed) as $type) {
             $channel->basic_cancel($this->topology->consumerTag($type));
+        }
+
+        if ($this->options->unbindInactive) {
+            foreach (array_keys($removed) as $type) {
+                $this->topology->unbind($channel, $type);
+            }
         }
 
         foreach ($added + $changed as $type => $receivers) {

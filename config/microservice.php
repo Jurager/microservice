@@ -383,6 +383,13 @@ return [
         ],
 
         /*
+         * Unbind event types with no active handlers.
+         * The queue and its messages are preserved, and bindings are restored
+         * when a handler becomes available. If disabled, unused events keep arriving.
+         */
+        'unbind_inactive' => env('MESSAGE_BUS_UNBIND_INACTIVE', false),
+
+        /*
          * MessageHandler classes to load in addition to discovered handlers.
          */
         'handlers' => [],

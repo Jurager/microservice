@@ -112,6 +112,17 @@ final readonly class Topology
     }
 
     /**
+     * Stop routing an event type to its queue; the queue and the messages it holds stay.
+     */
+    public function unbind(AMQPChannel $channel, string $type): void
+    {
+        try {
+            $this->onChannel($channel->getConnection(), fn (AMQPChannel $channel) => $channel->queue_unbind($this->queue($type), $this->exchange, $type));
+        } catch (AMQPProtocolChannelException) {
+        }
+    }
+
+    /**
      * Declare and bind the queue of an event type, or return false when it exists with other arguments.
      */
     private function declareMainQueue(AMQPChannel $channel, string $type): bool

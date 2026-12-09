@@ -12,6 +12,7 @@ use Mockery;
 use PhpAmqpLib\Channel\AMQPChannel;
 use PhpAmqpLib\Connection\AbstractConnection;
 use PhpAmqpLib\Exception\AMQPTimeoutException;
+use PHPUnit\Framework\Attributes\DataProvider;
 
 /**
  * Refresh dynamic handler subscriptions without restarting the listener.
@@ -81,8 +82,19 @@ class ListenCommandRescanTest extends TestCase
             ->assertSuccessful();
     }
 
-    public function test_drops_a_deactivated_event_type_without_restarting(): void
+    /**
+     * @return array<string, array{bool}>
+     */
+    public static function unbindingModes(): array
     {
+        return ['kept bound by default' => [false], 'unbound when asked' => [true]];
+    }
+
+    #[DataProvider('unbindingModes')]
+    public function test_drops_a_deactivated_event_type_without_restarting(bool $unbind): void
+    {
+        $this->app['config']->set('microservice.bus.unbind_inactive', $unbind);
+
         DynamicFakeHandler::$activeTypes = ['test.dynamic'];
 
         $this->app->instance(HandlerDiscovery::class, new class () extends HandlerDiscovery {
@@ -121,12 +133,22 @@ class ListenCommandRescanTest extends TestCase
             throw new AMQPTimeoutException();
         });
 
-        // Cancels the local consumer only — never unbinds or deletes the queue.
+        // Cancels the local consumer and never deletes the queue; it stops routing
+        // events into it only when asked to.
         $channel->shouldReceive('basic_cancel')
             ->once()
             ->withArgs(fn (string $consumerTag): bool => $consumerTag === 'test-service-test.dynamic');
-        $channel->shouldNotReceive('queue_unbind');
         $channel->shouldNotReceive('queue_delete');
+
+        if ($unbind) {
+            $channel->shouldReceive('queue_unbind')
+                ->once()
+                ->withArgs(fn (string $queue, string $exchange, string $type): bool => $queue === 'test-service.test.dynamic'
+                    && $exchange === 'events'
+                    && $type === 'test.dynamic');
+        } else {
+            $channel->shouldNotReceive('queue_unbind');
+        }
 
         $connection = Mockery::mock(Connection::class);
         $connection->shouldReceive('channel')->andReturn($channel);
