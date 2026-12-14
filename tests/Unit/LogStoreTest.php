@@ -111,6 +111,20 @@ class LogStoreTest extends TestCase
         $this->assertFalse($store->read(new LogQuery(limit: 4))['more']);
     }
 
+    public function test_reading_on_from_the_last_record_of_another_service_loses_nothing(): void
+    {
+        $store = $this->store();
+
+        foreach (['a' => '481100', 'b' => '481500', 'c' => '481920'] as $message => $microseconds) {
+            $store->push(LogType::Laravel, $this->record($message, "2026-12-04T10:00:00.{$microseconds}+00:00"));
+        }
+
+        $last = $store->read(new LogQuery(limit: 1))['entries'][0];
+        $older = LogQuery::fromArray(LogQuery::fromArray(['to' => $last['datetime']])->toArray());
+
+        $this->assertSame(['c', 'b', 'a'], $this->messages($older));
+    }
+
     public function test_a_store_that_cannot_be_reached_is_skipped_quietly_when_writing(): void
     {
         $this->redis->down = true;

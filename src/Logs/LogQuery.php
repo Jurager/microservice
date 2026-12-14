@@ -5,7 +5,6 @@ declare(strict_types=1);
 namespace Jurager\Microservice\Logs;
 
 use DateTimeImmutable;
-use DateTimeInterface;
 use Monolog\Level;
 use Monolog\Logger;
 use Throwable;
@@ -48,8 +47,8 @@ final readonly class LogQuery
         return [
             'type' => $this->type->value,
             'level' => $this->level === null ? null : strtolower($this->level->getName()),
-            'from' => $this->from?->format(DateTimeInterface::RFC3339_EXTENDED),
-            'to' => $this->to?->format(DateTimeInterface::RFC3339_EXTENDED),
+            'from' => $this->from?->format('Y-m-d\TH:i:s.uP'),
+            'to' => $this->to?->format('Y-m-d\TH:i:s.uP'),
             'search' => $this->search,
             'request_id' => $this->requestId,
             'component' => $this->component,
