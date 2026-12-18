@@ -8,6 +8,7 @@ use Closure;
 use GuzzleHttp\Exception\TransferException;
 use GuzzleHttp\Promise\Create;
 use GuzzleHttp\Promise\PromiseInterface;
+use GuzzleHttp\Utils;
 use Illuminate\Container\Attributes\Config;
 use Illuminate\Contracts\Container\Container;
 use Illuminate\Http\Client\ConnectionException;
@@ -39,6 +40,13 @@ class ServiceClient
      * Request attribute naming the service a request was sent to.
      */
     public const string SERVICE_ATTRIBUTE = 'microservice.service';
+
+    /**
+     * Keeps connections open between requests of the process.
+     *
+     * @var (callable(RequestInterface, array<string, mixed>): PromiseInterface)|null
+     */
+    private static mixed $handler = null;
 
     /**
      * @param  string  $name  This service's name, sent with every request.
@@ -177,11 +185,16 @@ class ServiceClient
     }
 
     /**
-     * Set up Laravel's request for a service request: timeouts, headers, signing, retries and the body.
+     * Set up Laravel's request for a service request: the connection, timeouts, headers, signing, retries and the body.
      */
     protected function configure(PendingRequest $http, PendingServiceRequest $request, ServiceEndpoint $endpoint): PendingRequest
     {
-        $http->timeout($request->getTimeout() ?? $endpoint->timeout)
+        $http->setHandler(self::$handler ??= Utils::chooseHandler())
+            ->withOptions(['curl' => [
+                CURLOPT_MAXLIFETIME_CONN => 30,
+                CURLOPT_FRESH_CONNECT => ! $request->isRepeatable(),
+            ]])
+            ->timeout($request->getTimeout() ?? $endpoint->timeout)
             ->connectTimeout($this->connectTimeout)
             ->withHeaders($this->headers($request))
             ->withAttributes([self::SERVICE_ATTRIBUTE => $request->getService()])

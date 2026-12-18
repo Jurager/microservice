@@ -108,6 +108,10 @@ Microservice::service('orders')
     ->send();
 ```
 
+## Connections
+
+A process keeps its connections open for up to 30 seconds and reuses them, so the new pods of a service soon get their share of requests. This covers reads and writes marked `idempotent()`. Any other write opens a connection of its own: cURL repeats a request by itself when the connection it reused breaks.
+
 ## Circuit breaker
 
 [Enable a circuit breaker](resilience.md#circuit-breaker) to stop calls to a failing service. Use `withoutCircuitBreaker()` to bypass it for one request.
