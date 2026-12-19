@@ -15,7 +15,6 @@ use Jurager\Microservice\Client\ServiceClient;
 use Jurager\Microservice\Exceptions\SelfRequestException;
 use Jurager\Microservice\Exceptions\ServiceRequestException;
 use Jurager\Microservice\Exceptions\ServiceUnavailableException;
-use Jurager\Microservice\JsonApi\ResponseError;
 use Jurager\Microservice\Signing\Signer;
 use Jurager\Microservice\Tests\TestCase;
 use Jurager\Microservice\Tracing\RequestTiming;
@@ -202,33 +201,20 @@ class ServiceClientTest extends TestCase
     public function test_4xx_response_throws_with_the_upstream_status(): void
     {
         try {
-            $this->client([Http::response(['errors' => [['detail' => 'Name is required']]], 422)])->service('oms')->get('/api/orders/999')->send();
+            $this->client([Http::response(['message' => 'Name is required'], 422)])->service('oms')->get('/api/orders/999')->send();
             $this->fail('Expected ServiceRequestException.');
         } catch (ServiceRequestException $e) {
             $this->assertSame(422, $e->status);
             $this->assertSame(422, $e->getStatusCode());
-            $this->assertSame([['detail' => 'Name is required']], $e->errors);
-            $this->assertTrue($e->rendersUpstreamErrors());
+            $this->assertSame(['message' => 'Name is required'], $e->body);
             $this->assertSame('Service [oms] request failed with status 422.', $e->getMessage());
-        }
-    }
-
-    public function test_upstream_error_meta_reaches_the_client(): void
-    {
-        $errors = [['status' => '409', 'title' => 'Conflict', 'detail' => 'Exists.', 'meta' => ['review_id' => 42]]];
-
-        try {
-            $this->client([Http::response(['errors' => $errors], 409)])->service('mms')->post('/api/reviews')->send();
-            $this->fail('Expected ServiceRequestException.');
-        } catch (ServiceRequestException $e) {
-            $this->assertSame($errors, json_decode(ResponseError::fromException($e)->getContent(), true)['errors']);
         }
     }
 
     public function test_a_failing_service_reaches_the_client_as_bad_gateway(): void
     {
         $statuses = [500, 503, 401, 407];
-        $client = $this->client(array_map(fn (int $status) => Http::response(['errors' => [['detail' => 'SQLSTATE[42S02]']]], $status), $statuses));
+        $client = $this->client(array_map(fn (int $status) => Http::response(['message' => 'SQLSTATE[42S02]'], $status), $statuses));
 
         foreach ($statuses as $status) {
             try {
@@ -237,7 +223,7 @@ class ServiceClientTest extends TestCase
             } catch (ServiceRequestException $e) {
                 $this->assertSame($status, $e->status);
                 $this->assertSame(502, $e->getStatusCode());
-                $this->assertFalse($e->rendersUpstreamErrors(), 'Upstream details of a failing service are not rendered.');
+                $this->assertNull($e->render(), 'Upstream details of a failing service are not rendered.');
             }
         }
     }

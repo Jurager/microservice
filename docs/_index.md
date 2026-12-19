@@ -20,7 +20,7 @@ Start with [installation](installation.md) and [signing credentials](certificate
 ## HTTP requests
 
 - [Sending requests](client.md)
-- [Reading JSON:API responses](responses.md)
+- [Reading service responses](responses.md)
 - [Fetching in batches](batching.md)
 - [Retries and circuit breaker](resilience.md)
 - [Testing service requests](testing.md)
@@ -28,7 +28,7 @@ Start with [installation](installation.md) and [signing credentials](certificate
 ## Serving requests
 
 - [Verifying requests and preventing duplicates](security.md)
-- [JSON:API pagination and errors](json-api.md)
+- [JSON:API pagination](pagination.md)
 - [Setting up a gateway](gateway.md)
 - [Checking service health](health.md)
 

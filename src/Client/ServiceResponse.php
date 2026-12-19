@@ -4,14 +4,12 @@ declare(strict_types=1);
 
 namespace Jurager\Microservice\Client;
 
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Http\Client\Response;
 use Illuminate\Http\Response as HttpResponse;
-use Jurager\Microservice\JsonApi\CollectionDocument;
-use Jurager\Microservice\JsonApi\Item;
-use Jurager\Microservice\JsonApi\ItemDocument;
 
 /**
- * An HTTP client response with JSON:API document helpers.
+ * The response of another service.
  */
 class ServiceResponse extends Response
 {
@@ -20,51 +18,33 @@ class ServiceResponse extends Response
      */
     private const array HOP_BY_HOP = ['transfer-encoding', 'connection', 'keep-alive'];
 
+    protected string $service = '';
+
     /**
      * Wrap a response of Laravel's HTTP client.
      */
-    public static function from(Response $response): static
+    public static function from(Response $response, string $service = ''): static
     {
         $wrapped = new static($response->toPsrResponse());
         $wrapped->transferStats = $response->transferStats;
+        $wrapped->service = $service;
 
         return $wrapped;
     }
 
     /**
-     * The body as a JSON:API collection document.
+     * The records of the body as models with their relations.
      *
-     * @template T of Item
-     *
-     * @param  class-string<T>  $itemClass
-     * @return CollectionDocument<T>
+     * @return Collection<int, RemoteModel>
      */
-    public function collection(string $itemClass = Item::class): CollectionDocument
+    public function models(): Collection
     {
-        return new CollectionDocument($this->document(), $itemClass);
+        return RemoteModel::fromDocument((array) $this->json(), $this->service);
     }
 
-    /**
-     * The body as a JSON:API single-resource document.
-     *
-     * @template T of Item
-     *
-     * @param  class-string<T>  $itemClass
-     * @return ItemDocument<T>
-     */
-    public function item(string $itemClass = Item::class): ItemDocument
+    public function model(): ?RemoteModel
     {
-        return new ItemDocument($this->document(), $itemClass);
-    }
-
-    /**
-     * The decoded body, or an empty document when the body is not a JSON object.
-     */
-    public function document(): array
-    {
-        $decoded = $this->json();
-
-        return is_array($decoded) ? $decoded : [];
+        return $this->models()->first();
     }
 
     /**
@@ -80,7 +60,7 @@ class ServiceResponse extends Response
             }
         }
 
-        $headers['Content-Type'] ??= 'application/vnd.api+json';
+        $headers['Content-Type'] ??= 'application/json';
 
         return response($this->body(), $this->status(), $headers);
     }

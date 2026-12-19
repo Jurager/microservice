@@ -192,13 +192,6 @@ class PendingServiceRequestTest extends TestCase
         $this->assertFalse($this->request->post('/api/orders', ['a' => 1])->shouldMemoize());
     }
 
-    public function test_skip_if_true_returns_empty_documents_without_sending(): void
-    {
-        // The mocked client expects no send() — a clean result proves nothing was sent.
-        $this->assertTrue($this->request->get('/api/orders')->skipIf(true)->collect()->isEmpty());
-        $this->assertSame('', $this->request->get('/api/orders/1')->skipIf(true)->item()->data()->id);
-    }
-
     public function test_a_skipped_request_cannot_be_sent(): void
     {
         $this->expectException(LogicException::class);
@@ -208,20 +201,10 @@ class PendingServiceRequestTest extends TestCase
 
     public function test_skip_if_false_sends_the_request(): void
     {
-        $document = (new PendingServiceRequest(self::client(self::response(body: ['data' => []])), 'oms'))
-            ->get('/api/orders')->skipIf(false)->collect();
+        $models = (new PendingServiceRequest(self::client(self::response(body: ['data' => [['id' => '1', 'type' => 'order']]])), 'oms'))
+            ->get('/api/orders')->skipIf(false)->models();
 
-        $this->assertTrue($document->isEmpty());
-    }
-
-    public function test_map_body_reshapes_the_document_before_it_is_built(): void
-    {
-        $document = (new PendingServiceRequest(self::client(self::response(body: ['data' => [['id' => '1', 'type' => 'products']]])), 'pim'))
-            ->get('/v1/products')
-            ->mapBody(static fn (array $body): array => [...$body, 'meta' => ['total' => 1]])
-            ->collect();
-
-        $this->assertSame(1, $document->total());
+        $this->assertSame([1], $models->modelKeys());
     }
 
     public function test_send_returns_a_successful_response(): void
@@ -233,25 +216,25 @@ class PendingServiceRequestTest extends TestCase
 
     public function test_send_throws_with_the_upstream_errors_on_failure(): void
     {
-        $errors = [['status' => '422', 'detail' => 'Name is required']];
+        $body = ['message' => 'Name is required', 'errors' => ['name' => ['Name is required']]];
 
         try {
-            (new PendingServiceRequest(self::client(self::response(422, ['errors' => $errors])), 'oms'))->get('/api/orders')->send();
+            (new PendingServiceRequest(self::client(self::response(422, $body)), 'oms'))->get('/api/orders')->send();
             $this->fail('Expected ServiceRequestException');
         } catch (ServiceRequestException $e) {
             $this->assertSame(422, $e->status);
             $this->assertSame('oms', $e->service);
-            $this->assertSame($errors, $e->errors);
+            $this->assertSame($body, $e->body);
         }
     }
 
     public function test_without_errors_leaves_the_upstream_errors_out(): void
     {
         try {
-            (new PendingServiceRequest(self::client(self::response(422, ['errors' => [['detail' => 'x']]])), 'oms'))->get('/api/orders')->withoutErrors()->send();
+            (new PendingServiceRequest(self::client(self::response(422, ['message' => 'x'])), 'oms'))->get('/api/orders')->withoutErrors()->send();
             $this->fail('Expected ServiceRequestException');
         } catch (ServiceRequestException $e) {
-            $this->assertNull($e->errors);
+            $this->assertSame([], $e->body);
         }
     }
 
@@ -262,12 +245,30 @@ class PendingServiceRequestTest extends TestCase
         $this->assertSame(404, $response->status());
     }
 
-    public function test_chunk_returns_empty_array_without_a_request(): void
+    public function test_models_and_model_read_the_records_of_the_response(): void
     {
-        $this->assertSame([], $this->request->get('/v1/products')->chunk([], fn ($request) => $request));
+        $body = ['data' => [['id' => '1', 'type' => 'product', 'attributes' => ['code' => 'phone']], ['id' => '2', 'type' => 'product']]];
+
+        $models = (new PendingServiceRequest(self::client(self::response(body: $body)), 'pim'))->get('/v1/products')->models();
+        $model = (new PendingServiceRequest(self::client(self::response(body: ['data' => $body['data'][0]])), 'pim'))->get('/v1/products/1')->model();
+
+        $this->assertSame([1, 2], $models->modelKeys());
+        $this->assertSame('phone', $model->code);
     }
 
-    public function test_chunk_lets_the_caller_shape_each_chunk_and_concatenates_the_data(): void
+    public function test_a_skipped_request_has_no_models(): void
+    {
+        // The mocked client expects no send(), so a clean result proves nothing was sent.
+        $this->assertTrue($this->request->get('/v1/products')->skipIf(true)->models()->isEmpty());
+        $this->assertNull($this->request->get('/v1/products/1')->skipIf(true)->model());
+    }
+
+    public function test_chunk_has_no_models_without_a_request(): void
+    {
+        $this->assertTrue($this->request->get('/v1/products')->chunk([], fn ($request) => $request)->isEmpty());
+    }
+
+    public function test_chunk_lets_the_caller_shape_each_chunk_and_joins_their_models(): void
     {
         $client = Mockery::mock(ServiceClient::class);
         $client->shouldReceive('parallel')->once()->andReturnUsing(function (array $requests, int $concurrency) {
@@ -281,7 +282,7 @@ class PendingServiceRequestTest extends TestCase
             ->get('/v1/products')
             ->chunk([1, 2], fn ($request, $values) => $request->withJson(['ids' => $values]), chunkSize: 1);
 
-        $this->assertSame([['id' => '1'], ['id' => '2']], $result);
+        $this->assertSame([1, 2], $result->modelKeys());
     }
 
     public function test_chunk_throws_on_a_failed_chunk(): void

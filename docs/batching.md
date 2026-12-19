@@ -45,7 +45,7 @@ $products = Microservice::service('catalog')->post('/v1/products/search')
     ]));
 ```
 
-The callback configures a request for each chunk. The defaults are 100 values per chunk and five concurrent requests; pass `chunkSize` and `concurrency` to change them. Results combine response `data` arrays. Failed chunks throw `ServiceRequestException`.
+The callback configures a request for each chunk. The defaults are 100 values per chunk and five concurrent requests; pass `chunkSize` and `concurrency` to change them. The result is one collection of [models](responses.md#reading-records-as-models). Failed chunks throw `ServiceRequestException`.
 
 ### Checking existence
 

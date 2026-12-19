@@ -198,7 +198,7 @@ class IdempotencyMiddlewareTest extends TestCase
 
             $this->postJson('/test/idempotent', [], ['X-Request-Id' => $this->id(10 + $n)])
                 ->assertStatus(500)
-                ->assertJson(['errors' => [['detail' => 'Invalid cache state.']]]);
+                ->assertJson(['message' => 'Invalid cache state.']);
         }
     }
 
@@ -206,6 +206,6 @@ class IdempotencyMiddlewareTest extends TestCase
     {
         $this->postJson('/test/idempotent', [], ['X-Request-Id' => 'not-a-uuid'])
             ->assertStatus(400)
-            ->assertJson(['errors' => [['detail' => 'X-Request-Id must be a valid UUID. Received: not-a-uuid']]]);
+            ->assertJson(['message' => 'X-Request-Id must be a valid UUID. Received: not-a-uuid']);
     }
 }

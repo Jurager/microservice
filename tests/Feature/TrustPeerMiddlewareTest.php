@@ -68,7 +68,7 @@ class TrustPeerMiddlewareTest extends TestCase
     {
         $this->postJson('/test/endpoint', [], ['X-Service-Name' => 'test-service'])
             ->assertStatus(401)
-            ->assertJson(['errors' => [['detail' => 'Missing signature headers.']]]);
+            ->assertJson(['message' => 'Missing signature headers.']);
     }
 
     public function test_rejects_missing_service_name_header(): void
@@ -83,7 +83,7 @@ class TrustPeerMiddlewareTest extends TestCase
             'X-Service-Cert' => $signer->certificate(),
         ])
             ->assertStatus(401)
-            ->assertJson(['errors' => [['detail' => 'Missing service name header.']]]);
+            ->assertJson(['message' => 'Missing service name header.']);
     }
 
     public function test_rejects_missing_certificate_header(): void
@@ -98,7 +98,7 @@ class TrustPeerMiddlewareTest extends TestCase
             'X-Service-Name' => 'test-service',
         ])
             ->assertStatus(401)
-            ->assertJson(['errors' => [['detail' => 'Missing service certificate.']]]);
+            ->assertJson(['message' => 'Missing service certificate.']);
     }
 
     public function test_rejects_invalid_signature(): void
@@ -112,7 +112,7 @@ class TrustPeerMiddlewareTest extends TestCase
             'X-Service-Cert' => $signer->certificate(),
         ])
             ->assertStatus(401)
-            ->assertJson(['errors' => [['detail' => 'Invalid signature or timestamp.']]]);
+            ->assertJson(['message' => 'Invalid signature or timestamp.']);
     }
 
     public function test_rejects_certificate_claiming_a_different_service(): void

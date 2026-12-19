@@ -61,15 +61,4 @@ class ExceptionReportingTest extends TestCase
             && $context['upstream_status'] === 500
             && $context['http_status'] === 502);
     }
-
-    public function test_reporting_does_not_require_the_json_api_renderer(): void
-    {
-        config(['microservice.render_exceptions' => false]);
-        Log::spy();
-
-        $this->app->make(ExceptionHandler::class)->report(new ServiceUnavailableException('sfm'));
-
-        Log::shouldHaveReceived('error')->once()->withArgs(fn (string $message, array $context): bool => $context['upstream_service'] === 'sfm'
-            && $context['http_status'] === 502);
-    }
 }

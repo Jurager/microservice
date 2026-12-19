@@ -10,7 +10,8 @@ A Laravel package for secure communication between microservices.
 
 - Signed HTTP requests and service discovery
 - Gateway routes
-- Reading JSON:API responses, pagination and errors
+- Responses of other services as Eloquent models
+- JSON:API pagination
 - RabbitMQ events
 - Service logs readable from a gateway
 

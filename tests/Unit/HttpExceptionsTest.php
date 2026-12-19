@@ -87,15 +87,15 @@ class HttpExceptionsTest extends TestCase
         $e = new ServiceRequestException(404);
         $this->assertSame(404, $e->status);
         $this->assertSame(404, $e->getStatusCode());
-        $this->assertNull($e->errors);
+        $this->assertSame([], $e->body);
         $this->assertSame('Service request failed with status 404.', $e->getMessage());
     }
 
-    public function test_service_request_exception_with_errors_array(): void
+    public function test_service_request_exception_keeps_the_answer_of_the_service(): void
     {
-        $errors = [['status' => '422', 'detail' => 'Name is required']];
-        $e = new ServiceRequestException(422, errors: $errors);
-        $this->assertSame($errors, $e->errors);
+        $body = ['message' => 'Name is required', 'errors' => ['name' => ['Name is required']]];
+
+        $this->assertSame($body, new ServiceRequestException(422, body: $body)->body);
     }
 
     public function test_service_request_exception_with_custom_message(): void

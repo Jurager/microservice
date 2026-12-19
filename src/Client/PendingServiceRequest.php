@@ -4,13 +4,11 @@ declare(strict_types=1);
 
 namespace Jurager\Microservice\Client;
 
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Str;
 use JsonException;
 use Jurager\Microservice\Exceptions\ServiceRequestException;
 use Jurager\Microservice\Exceptions\ServiceUnavailableException;
-use Jurager\Microservice\JsonApi\CollectionDocument;
-use Jurager\Microservice\JsonApi\Item;
-use Jurager\Microservice\JsonApi\ItemDocument;
 use Jurager\Microservice\Tracing\RequestId;
 use LogicException;
 
@@ -55,7 +53,7 @@ class PendingServiceRequest
     protected ?int $timeout = null;
 
     /**
-     * Include the upstream error objects in the exception thrown by send().
+     * Keep the answer of the service in the exception thrown by send().
      */
     protected bool $exposeErrors = true;
 
@@ -72,15 +70,12 @@ class PendingServiceRequest
     protected bool $idempotent = false;
 
     /**
-     * Answer collect() and item() with an empty document instead of sending.
+     * Answer models(), model() and paginate() with nothing instead of sending.
      */
     protected bool $skipped = false;
 
     /** @var list<callable(array): array> Applied to the query before sending. */
     protected array $queryCallbacks = [];
-
-    /** @var list<callable(array): array> Applied to the decoded body before a document is built from it. */
-    protected array $bodyCallbacks = [];
 
     public function __construct(
         protected readonly ServiceClient $client,
@@ -243,7 +238,7 @@ class PendingServiceRequest
     }
 
     /**
-     * Leave the upstream error objects out of the exception send() throws.
+     * Leave the answer of the service out of the exception send() throws.
      */
     public function withoutErrors(): static
     {
@@ -287,7 +282,7 @@ class PendingServiceRequest
     }
 
     /**
-     * When true, collect() and item() return an empty document without sending the request.
+     * When true, models(), model() and paginate() return nothing without sending the request.
      */
     public function skipIf(bool $condition): static
     {
@@ -309,18 +304,6 @@ class PendingServiceRequest
     }
 
     /**
-     * Change the decoded body before collect() or item() builds the document from it.
-     *
-     * @param  callable(array): array  $callback
-     */
-    public function mapBody(callable $callback): static
-    {
-        $this->bodyCallbacks[] = $callback;
-
-        return $this;
-    }
-
-    /**
      * Send the request.
      *
      * @throws ServiceUnavailableException
@@ -329,7 +312,7 @@ class PendingServiceRequest
     public function send(): ServiceResponse
     {
         if ($this->skipped) {
-            throw new LogicException('A request skipped with skipIf() has no response; use collect() or item() to receive an empty document.');
+            throw new LogicException('A request skipped with skipIf() has no response; use models(), model() or paginate() to receive nothing.');
         }
 
         $response = $this->client->send($this);
@@ -342,49 +325,56 @@ class PendingServiceRequest
     }
 
     /**
-     * Send the request and read the response as a JSON:API collection document.
+     * Send the request and read the records of the response as models.
      *
-     * @template T of Item
-     *
-     * @param  class-string<T>  $itemClass
-     * @return CollectionDocument<T>
+     * @return Collection<int, RemoteModel>
      */
-    public function collect(string $itemClass = Item::class): CollectionDocument
+    public function models(): Collection
     {
-        return $this->skipped
-            ? CollectionDocument::empty($itemClass)
-            : new CollectionDocument($this->mappedBody(), $itemClass);
+        return $this->skipped ? new Collection() : $this->send()->models();
     }
 
     /**
-     * Send the request and read the response as a JSON:API single-resource document.
-     *
-     * @template T of Item
-     *
-     * @param  class-string<T>  $itemClass
-     * @return ItemDocument<T>
+     * Send the request and read the record of the response as a model.
      */
-    public function item(string $itemClass = Item::class): ItemDocument
+    public function model(): ?RemoteModel
     {
-        return $this->skipped
-            ? ItemDocument::empty($itemClass)
-            : new ItemDocument($this->mappedBody(), $itemClass);
+        return $this->models()->first();
     }
 
     /**
-     * Fetch a resource by an arbitrary set of values, in chunks sent concurrently.
+     * Send the request and read the response as a page, taking its size and number from the `page` query parameter.
+     */
+    public function paginate(int $perPage = 15): RemotePaginator
+    {
+        $page = $this->query['page'] = ['size' => $perPage, ...$this->query['page'] ?? []];
+        $response = $this->skipped ? null : $this->send();
+        $models = $response?->models() ?? new Collection();
+        $meta = (array) $response?->json('meta');
+
+        return new RemotePaginator(
+            $models,
+            (int) ($meta['total'] ?? $models->count()),
+            max(1, (int) $page['size']),
+            max(1, (int) ($page['number'] ?? 1)),
+            array_diff_key($meta, ['total' => true]),
+        );
+    }
+
+    /**
+     * Fetch records by an arbitrary set of values, in chunks sent concurrently.
      *
      * @param  array<int, mixed>  $values
      * @param  callable(static, array<int, mixed>): static  $callback  Configures one chunk's request from a copy of this one.
-     * @return array<int, array<string, mixed>> The `data` entries of every chunk's response.
+     * @return Collection<int, RemoteModel>
      *
      * @throws ServiceUnavailableException
      * @throws ServiceRequestException when any chunk's response is not 2xx
      */
-    public function chunk(array $values, callable $callback, int $chunkSize = 100, int $concurrency = 5): array
+    public function chunk(array $values, callable $callback, int $chunkSize = 100, int $concurrency = 5): Collection
     {
         if ($values === []) {
-            return [];
+            return new Collection();
         }
 
         $requests = [];
@@ -400,17 +390,17 @@ class PendingServiceRequest
             $requests[] = $callback($request, $chunk);
         }
 
-        $results = [];
+        $models = new Collection();
 
         foreach ($this->client->parallel($requests, $concurrency) as $key => $response) {
             if (! $response->successful()) {
                 throw $requests[$key]->failure($response);
             }
 
-            array_push($results, ...($response->json('data') ?? []));
+            $models = $models->concat($response->models());
         }
 
-        return $results;
+        return $models;
     }
 
     /**
@@ -548,21 +538,9 @@ class PendingServiceRequest
      */
     protected function failure(ServiceResponse $response): ServiceRequestException
     {
-        $errors = $this->exposeErrors ? $response->json('errors') : null;
+        $body = $this->exposeErrors ? $response->json() : null;
 
-        return new ServiceRequestException(
-            $response->status(),
-            errors: is_array($errors) && $errors !== [] ? $errors : null,
-            service: $this->service,
-        );
-    }
-
-    /**
-     * The decoded body of the response, passed through the mapBody() callbacks.
-     */
-    private function mappedBody(): array
-    {
-        return array_reduce($this->bodyCallbacks, static fn (array $body, callable $callback): array => $callback($body), $this->send()->document());
+        return new ServiceRequestException($response->status(), body: is_array($body) ? $body : [], service: $this->service);
     }
 
     /** @return array<array-key, mixed> */

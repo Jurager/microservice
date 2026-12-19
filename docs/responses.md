@@ -20,111 +20,105 @@ $response->header('Content-Type');
 
 To forward the response from a controller, return `$response->passthrough()`. It preserves the status, body, and response headers, excluding connection headers.
 
-## Reading JSON:API documents
+## Reading records as models
 
-Define an item class for the resources you receive:
+When a service answers with [Laravel's JSON:API resources](https://laravel.com/docs/eloquent-resources#jsonapi-resources), read its records as Eloquent models with their relations already loaded:
 
 ```php
-use Jurager\Microservice\JsonApi\Item;
+$products = Microservice::service('catalog')->get('/v1/products')
+    ->withQueryParameters(['include' => 'prices,categories'])
+    ->models(); // Illuminate\Database\Eloquent\Collection
 
-class ProductItem extends Item
+foreach ($products as $product) {
+    $product->getKey();          // 42
+    $product->name;              // A field of the record.
+    $product->prices->first();   // An included record.
+    $product->brand?->name;      // Null when the relation is empty or was not sent.
+}
+```
+
+| Method | Returns |
+|---|---|
+| `models()` | An Eloquent collection of the records |
+| `model()` | The first record, or null |
+| `paginate()` | A page of the records, see [pagination](#pagination) |
+
+For an existing response, use `$response->models()` or `$response->model()`.
+
+Every record is one model, even when the answer repeats it. A linked record the service has not included has only its key. Numeric identifiers are integers.
+
+The connection of a model is its service and the table is the type of the record: `getConnectionName()` returns `catalog` and `getMorphClass()` returns `product`. A record belongs to its service, so saving it or querying the database for it throws an exception. Send a request to the service instead.
+
+### Your own classes
+
+Give the records of a type a class of your own to add methods, accessors or hidden fields:
+
+```php
+use Jurager\Microservice\Client\RemoteModel;
+
+class Product extends RemoteModel
 {
-    public function name(): string
+    protected $hidden = ['internal_note'];
+
+    public function categoryIds(): array
     {
-        return $this->attribute('name', '');
+        return $this->categories?->modelKeys() ?? [];
     }
 }
 ```
 
-Use `collect()` to send a request and read a collection document:
+Register the classes in a service provider:
 
 ```php
-$document = Microservice::service('catalog')
-    ->get('/v1/products')
-    ->collect(ProductItem::class);
-
-$document->data();  // Collection of ProductItem instances.
-$document->first(); // First item, or null.
-$document->meta();
-$document->total(); // From meta.total, when present.
+RemoteModel::map(['product' => Product::class]);
 ```
 
-For one resource, use `item()`:
+### Pagination
+
+`paginate()` returns Laravel's `LengthAwarePaginator`. It takes the number and the size of the page from the `page` query parameter and asks for 15 records when there is no size:
 
 ```php
-$document = Microservice::service('catalog')
-    ->get('/v1/products/42')
-    ->item(ProductItem::class);
+$products = Microservice::service('catalog')->get('/v1/products')
+    ->withQueryParameters($request->only(['filter', 'sort', 'page']))
+    ->paginate();
 
-$product = $document->data();
-$product->name();
+$products->total(); // From meta.total.
+$products->meta;    // The rest of the meta of the service, such as facets.
 ```
 
-For an existing response, use `$response->collection(ProductItem::class)` or `$response->item(ProductItem::class)`.
+### Returning records
 
-### Item accessors
-
-| Accessor | Returns |
-|---|---|
-| `$item->id`, `$item->type` | Resource identity |
-| `$item->attribute('name', '')` | An attribute, with a default |
-| `$item->attributes()` | All attributes |
-| `$item->relationIds('categories')` | To-many linkage IDs |
-| `$item->relationId('brand')` | A to-one linkage ID |
-| `$item->links()` | Resource links |
-| `$item->toArray()` | The JSON:API resource array |
-
-### Included resources
-
-Map included relationships to their item classes:
+Records are models, so return them with any resource of yours:
 
 ```php
-$document->withRelations(['categories' => CategoryItem::class]);
-
-foreach ($document->data() as $product) {
-    $categories = $product->getRelation('categories');
-}
+return ProductResource::collection($products);
 ```
 
-Use `getRelationOne()` for a resolved to-one relationship.
+The links of a page point at the request you answer, not at the service.
 
-### Returning a document
+### Caching records
 
-You can return a document from a controller. Pagination and resource links are rewritten for the request it answers:
+Put models and collections into the cache as they are. Only what the service has sent is stored.
 
-```php
-return $document;
-```
+## Skipping the request
 
-To change primary resources before returning them, use `through()`:
+`skipIf()` returns nothing when the condition is true, without sending the request:
 
 ```php
-return $document->through(fn (ProductItem $item) => [
-    ...$item->toArray(),
-    'attributes' => [...$item->attributes(), 'in_wishlist' => $this->wishlist->has($item->id)],
-]);
-```
-
-### Skipping the request
-
-`skipIf()` returns an empty document when the condition is true:
-
-```php
-$document = Microservice::service('orders')->get('/v1/orders')
+$orders = Microservice::service('orders')->get('/v1/orders')
     ->withQueryParameters(['customer_id' => $customerId])
     ->skipIf($customerId === null)
-    ->collect(OrderItem::class);
+    ->models();
 ```
 
-This works with `collect()` and `item()`; calling `send()` on a skipped request throws `LogicException`. You can also create documents directly with `CollectionDocument::empty(ItemClass::class)` or `ItemDocument::empty(ItemClass::class)`.
+This works with `models()`, `model()` and `paginate()`. Calling `send()` on a skipped request throws `LogicException`.
 
-### Transforming queries and responses
+## Changing the query
 
-Use `mapQuery()` to change query parameters before sending. `mapBody()` changes the decoded response before creating a document:
+Use `mapQuery()` to change the query parameters right before sending:
 
 ```php
-$document = Microservice::service('catalog')->get('/v1/products')
+$products = Microservice::service('catalog')->get('/v1/products')
     ->mapQuery(fn (array $query) => [...$query, 'sort' => 'name'])
-    ->mapBody(fn (array $body) => [...$body, 'meta' => ['source' => 'catalog']])
-    ->collect(ProductItem::class);
+    ->models();
 ```

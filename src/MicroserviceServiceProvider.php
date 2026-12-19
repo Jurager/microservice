@@ -11,11 +11,7 @@ use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Foundation\Console\AboutCommand;
 use Illuminate\Foundation\Exceptions\Handler;
-use Illuminate\Http\Exceptions\HttpResponseException;
-use Illuminate\Http\JsonResponse;
-use Illuminate\Http\Request;
 use Illuminate\Routing\Events\Routing;
-use Illuminate\Routing\Route;
 use Illuminate\Support\ServiceProvider;
 use InvalidArgumentException;
 use Jurager\Microservice\Bus\Connection;
@@ -40,7 +36,6 @@ use Jurager\Microservice\Health\HealthChecker;
 use Jurager\Microservice\Http\Middleware\Idempotency;
 use Jurager\Microservice\Http\Middleware\JsonApiPagination;
 use Jurager\Microservice\Http\Middleware\TrustPeer;
-use Jurager\Microservice\JsonApi\ResponseError;
 use Jurager\Microservice\Logs\LogChannels;
 use Jurager\Microservice\Logs\LogHandler;
 use Jurager\Microservice\Logs\LogStore;
@@ -243,7 +238,7 @@ class MicroserviceServiceProvider extends ServiceProvider
     }
 
     /**
-     * Configure exception reporting and rendering.
+     * Report server failures only.
      */
     private function configureExceptions(): void
     {
@@ -251,22 +246,6 @@ class MicroserviceServiceProvider extends ServiceProvider
             $handler->stopIgnoring(HttpException::class);
             $handler->dontReportWhen(static fn (Throwable $exception): bool => $exception instanceof HttpExceptionInterface
                 && $exception->getStatusCode() < 500);
-
-            if (! config('microservice.render_exceptions', true)) {
-                return;
-            }
-
-            $handler->renderable(function (Throwable $e, Request $request): ?JsonResponse {
-
-                if ($e instanceof HttpResponseException) {
-                    return null;
-                }
-
-                $route = $request->route();
-                $isApiRoute = $request->is('api/*') || ($route instanceof Route && in_array('api', $route->gatherMiddleware(), true));
-
-                return $isApiRoute || $request->expectsJson() ? ResponseError::fromException($e) : null;
-            });
         });
     }
 

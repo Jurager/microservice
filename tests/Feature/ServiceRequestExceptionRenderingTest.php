@@ -6,33 +6,31 @@ namespace Jurager\Microservice\Tests\Feature;
 
 use Jurager\Microservice\Exceptions\ServiceRequestException;
 use Jurager\Microservice\Tests\TestCase;
+use PHPUnit\Framework\Attributes\TestWith;
 
 class ServiceRequestExceptionRenderingTest extends TestCase
 {
+    private const array BODY = ['message' => 'The name is taken.', 'errors' => ['name' => ['The name is taken.']], 'product_id' => 42];
+
     protected function defineRoutes($router): void
     {
-        $router->get('/pim/v1/categories/1', function () {
-            throw new ServiceRequestException(404, errors: [
-                ['status' => '404', 'title' => 'Not Found', 'detail' => 'No query results for model [Category] 1.'],
-            ]);
-        });
+        $router->get('/failure/{status}', fn (int $status) => throw new ServiceRequestException($status, body: self::BODY, service: 'pim'));
     }
 
-    public function test_upstream_status_is_preserved_for_json_clients(): void
+    #[TestWith(['application/json'])]
+    #[TestWith(['text/html'])]
+    public function test_the_client_gets_the_answer_of_the_service_whatever_it_accepts(string $accept): void
     {
-        $response = $this->getJson('/pim/v1/categories/1');
-
-        $response->assertStatus(404);
-        $response->assertJsonPath('errors.0.detail', 'No query results for model [Category] 1.');
+        $this->get('/failure/422', ['Accept' => $accept])->assertStatus(422)->assertExactJson(self::BODY);
     }
 
-    /**
-     * Gateway errors must use JSON:API rendering for browser requests too.
-     */
-    public function test_upstream_status_is_preserved_for_non_json_clients(): void
+    #[TestWith([500])]
+    #[TestWith([401])]
+    public function test_a_failure_that_is_not_the_clients_hides_the_answer_of_the_service(int $status): void
     {
-        $response = $this->get('/pim/v1/categories/1', ['Accept' => 'text/html']);
-
-        $response->assertStatus(404);
+        $this->getJson("/failure/{$status}")
+            ->assertStatus(502)
+            ->assertJsonPath('message', "Service [pim] request failed with status {$status}.")
+            ->assertDontSee('The name is taken.');
     }
 }

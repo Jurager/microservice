@@ -101,7 +101,7 @@ class ServiceClient
             throw new ServiceUnavailableException($service, previous: $e);
         }
 
-        return $this->settled($request, ServiceResponse::from($response));
+        return $this->settled($request, ServiceResponse::from($response, $service));
     }
 
     /**
@@ -153,7 +153,7 @@ class ServiceClient
                 continue;
             }
 
-            $responses[$key] = $this->settled($request, ServiceResponse::from($result));
+            $responses[$key] = $this->settled($request, ServiceResponse::from($result, $request->getService()));
         }
 
         if ($failure !== null) {

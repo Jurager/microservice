@@ -24,7 +24,6 @@ class CollisionExceptionReportingTest extends ExceptionReportingTest
 
         $this->assertInstanceOf(CollisionHandler::class, $handler);
         $this->assertSame(502, $response->getStatusCode());
-        $this->assertSame('502', $response->getData(true)['errors'][0]['status']);
     }
 }
 

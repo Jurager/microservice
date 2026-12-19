@@ -56,12 +56,6 @@ return [
     ],
 
     /*
-     * Render exceptions on API routes and requests expecting JSON as
-     * JSON:API errors. Set this to false to use your own exception renderer.
-     */
-    'render_exceptions' => env('SERVICE_RENDER_EXCEPTIONS', true),
-
-    /*
      * The allowed difference, in seconds, between a request's signature
      * timestamp and the receiving service's clock.
      */
