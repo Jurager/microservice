@@ -58,7 +58,7 @@ class EmitCommandTest extends TestCase
         $this->app->instance(Connection::class, $connection);
 
         $this->artisan('microservice:emit', ['type' => 'test.foo', 'payload' => '"just-a-string"'])
-            ->expectsOutputToContain('Payload must be a JSON object/array')
+            ->expectsOutputToContain('Payload must be a JSON object or array')
             ->assertFailed();
     }
 }
