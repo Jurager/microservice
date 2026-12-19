@@ -25,42 +25,51 @@ use Monolog\Level;
 use Throwable;
 
 /**
- * Keeps queries, jobs, scheduled tasks and calls between services in the log store.
+ * Record database queries, queue jobs, scheduled tasks and microservice activity.
  */
 class Recorder
 {
-    /**
-     * When each running job started, by job object.
-     *
-     * @var array<int, int>
-     */
-    private array $started = [];
+    private const int MAX_QUERY_LENGTH = 4000;
+
+    private const int MAX_TRACKED_JOBS = 1000;
 
     /**
-     * @param  int  $slowQuery  Milliseconds from which a query is written as a warning.
+     * Job start times in nanoseconds, indexed by object ID.
+     *
+     * @var array<int, int|float>
+     */
+    private array $jobStartTimes = [];
+
+    /**
+     * @param  int  $slowQuery  Query duration in milliseconds that triggers a warning.
      */
     public function __construct(
         private readonly LogChannels $channels,
-        #[Config('microservice.logs.slow_query', 100)] private readonly int $slowQuery = 100,
+        #[Config('microservice.logs.slow_query', 100)]
+        private readonly int $slowQuery = 100,
     ) {
     }
 
     public function subscribe(Dispatcher $events): void
     {
-        $events->listen(QueryExecuted::class, $this->query(...));
+        $events->listen(QueryExecuted::class, $this->queryExecuted(...));
+
         $events->listen(JobProcessing::class, $this->jobStarted(...));
         $events->listen(JobProcessed::class, $this->jobProcessed(...));
         $events->listen(JobReleasedAfterException::class, $this->jobReleased(...));
         $events->listen(JobFailed::class, $this->jobFailed(...));
+
         $events->listen(ScheduledTaskFinished::class, $this->taskFinished(...));
         $events->listen(ScheduledTaskFailed::class, $this->taskFailed(...));
-        $events->listen(ResponseReceived::class, $this->response(...));
+
+        $events->listen(ResponseReceived::class, $this->responseReceived(...));
         $events->listen(ConnectionFailed::class, $this->connectionFailed(...));
-        $events->listen(MessagePublished::class, $this->published(...));
-        $events->listen(MessageHandled::class, $this->handled(...));
+
+        $events->listen(MessagePublished::class, $this->messagePublished(...));
+        $events->listen(MessageHandled::class, $this->messageHandled(...));
     }
 
-    private function query(QueryExecuted $event): void
+    private function queryExecuted(QueryExecuted $event): void
     {
         $level = $event->time >= $this->slowQuery ? Level::Warning : Level::Debug;
 
@@ -68,15 +77,19 @@ class Recorder
             return;
         }
 
+        $context = [];
+
         try {
             $sql = $event->toRawSql();
-            $context = [];
         } catch (Throwable) {
+            // Keep the original bindings if SQL interpolation fails.
             $sql = $event->sql;
-            $context = ['bindings' => $event->bindings];
+            $context['bindings'] = $event->bindings;
         }
 
-        $this->channels->channel(LogType::Query)->log($level, Str::limit($sql, 4000), [
+        $message = Str::limit($sql, self::MAX_QUERY_LENGTH);
+
+        $this->channels->channel(LogType::Query)->log($level, $message, [
             ...$context,
             'time' => $event->time,
             'connection' => $event->connectionName,
@@ -85,75 +98,110 @@ class Recorder
 
     private function jobStarted(JobProcessing $event): void
     {
-        if (count($this->started) > 1000) {
-            $this->started = [];
+        // Limit stale timestamps in long-running workers.
+        if (count($this->jobStartTimes) > self::MAX_TRACKED_JOBS) {
+            $this->jobStartTimes = [];
         }
 
-        $this->started[spl_object_id($event->job)] = hrtime(true);
+        $id = spl_object_id($event->job);
+
+        $this->jobStartTimes[$id] = hrtime(true);
     }
 
     private function jobProcessed(JobProcessed $event): void
     {
-        $this->channels->channel(LogType::Queue)->info('Processed '.$event->job->resolveName(), $this->job($event->connectionName, $event->job));
+        $this->channels->channel(LogType::Queue)->info(
+            'Processed '.$event->job->resolveName(),
+            $this->jobContext($event->connectionName, $event->job),
+        );
     }
 
     private function jobReleased(JobReleasedAfterException $event): void
     {
-        $this->channels->channel(LogType::Queue)->warning('Released '.$event->job->resolveName(), $this->job($event->connectionName, $event->job));
+        $this->channels->channel(LogType::Queue)->warning(
+            'Released '.$event->job->resolveName(),
+            $this->jobContext($event->connectionName, $event->job),
+        );
     }
 
     private function jobFailed(JobFailed $event): void
     {
-        $this->channels->channel(LogType::Queue)->error('Failed '.$event->job->resolveName(), [
-            ...$this->job($event->connectionName, $event->job),
-            'exception' => $event->exception,
-        ]);
+        $this->channels->channel(LogType::Queue)->error(
+            'Failed '.$event->job->resolveName(),
+            [
+                ...$this->jobContext($event->connectionName, $event->job),
+                'exception' => $event->exception,
+            ],
+        );
     }
 
-    /** @return array<string, mixed> */
-    private function job(string $connection, Job $job): array
+    /**
+     * Collect job details and release the recorded start time.
+     *
+     * @return array<string, mixed>
+     */
+    private function jobContext(string $connection, Job $job): array
     {
-        $started = $this->started[$id = spl_object_id($job)] ?? null;
+        $id = spl_object_id($job);
+        $startedAt = $this->jobStartTimes[$id] ?? null;
 
-        unset($this->started[$id]);
+        unset($this->jobStartTimes[$id]);
+
+        $duration = $startedAt === null
+            ? null
+            : round((hrtime(true) - $startedAt) / 1_000_000, 2);
 
         return [
             'queue' => $job->getQueue(),
             'connection' => $connection,
             'attempts' => $job->attempts(),
-            'time' => $started === null ? null : round((hrtime(true) - $started) / 1e6, 2),
+            'time' => $duration,
         ];
     }
 
     private function taskFinished(ScheduledTaskFinished $event): void
     {
-        $failed = ! in_array($event->task->exitCode, [null, 0], true);
+        $task = $event->task;
 
-        $this->channels->channel(LogType::Schedule)->log($failed ? Level::Error : Level::Info, 'Finished '.$event->task->getSummaryForDisplay(), [
-            'expression' => $event->task->expression,
-            'exit_code' => $event->task->exitCode,
+        $level = in_array($task->exitCode, [null, 0], true)
+            ? Level::Info
+            : Level::Error;
+
+        $message = 'Finished '.$task->getSummaryForDisplay();
+
+        $this->channels->channel(LogType::Schedule)->log($level, $message, [
+            'expression' => $task->expression,
+            'exit_code' => $task->exitCode,
             'time' => round($event->runtime * 1000, 2),
         ]);
     }
 
     private function taskFailed(ScheduledTaskFailed $event): void
     {
-        $this->channels->channel(LogType::Schedule)->error('Failed '.$event->task->getSummaryForDisplay(), [
-            'expression' => $event->task->expression,
+        $task = $event->task;
+        $message = 'Failed '.$task->getSummaryForDisplay();
+
+        $this->channels->channel(LogType::Schedule)->error($message, [
+            'expression' => $task->expression,
             'exception' => $event->exception,
         ]);
     }
 
-    private function response(ResponseReceived $event): void
+    private function responseReceived(ResponseReceived $event): void
     {
-        if (($service = self::service($event->request)) === null) {
+        $service = self::serviceName($event->request);
+
+        if ($service === null) {
             return;
         }
 
         $status = $event->response->status();
         $seconds = $event->response->transferStats?->getTransferTime();
 
-        $this->channels->channel(LogType::Microservice)->log($status >= 500 ? Level::Error : Level::Debug, sprintf('%s %s %s %d', $event->request->method(), $service, self::target($event->request->url()), $status), [
+        $level = $status >= 500 ? Level::Error : Level::Debug;
+        $message = self::requestSummary($event->request, $service).' '.$status;
+
+        $this->channels->channel(LogType::Microservice)->log($level, $message, [
             'service' => $service,
             'status' => $status,
             'time' => $seconds === null ? null : round($seconds * 1000, 2),
@@ -162,24 +210,35 @@ class Recorder
 
     private function connectionFailed(ConnectionFailed $event): void
     {
-        if (($service = self::service($event->request)) === null) {
+        $service = self::serviceName($event->request);
+
+        if ($service === null) {
             return;
         }
 
-        $this->channels->channel(LogType::Microservice)->error(sprintf('%s %s %s failed', $event->request->method(), $service, self::target($event->request->url())), [
+        $message = self::requestSummary($event->request, $service).' failed';
+
+        $this->channels->channel(LogType::Microservice)->error($message, [
             'service' => $service,
             'error' => $event->exception->getMessage(),
         ]);
     }
 
-    private function published(MessagePublished $event): void
+    private function messagePublished(MessagePublished $event): void
     {
-        $this->channels->channel(LogType::Microservice)->info('Published '.$event->type, ['id' => $event->id]);
+        $this->channels->channel(LogType::Microservice)->info('Published '.$event->type, [
+            'id' => $event->id,
+        ]);
     }
 
-    private function handled(MessageHandled $event): void
+    private function messageHandled(MessageHandled $event): void
     {
-        $this->channels->channel(LogType::Microservice)->log($event->handled ? Level::Info : Level::Error, ($event->handled ? 'Handled ' : 'Failed ').$event->type.' → '.$event->handler, [
+        $level = $event->handled ? Level::Info : Level::Error;
+        $action = $event->handled ? 'Handled' : 'Failed';
+
+        $message = sprintf('%s %s → %s', $action, $event->type, $event->handler);
+
+        $this->channels->channel(LogType::Microservice)->log($level, $message, [
             'handler' => $event->handler,
             'queued' => $event->queued,
             'time' => $event->milliseconds,
@@ -187,9 +246,9 @@ class Recorder
     }
 
     /**
-     * The service a request was sent to by the service client, if it was.
+     * Identify requests originating from the service client.
      */
-    private static function service(Request $request): ?string
+    private static function serviceName(Request $request): ?string
     {
         $service = $request->attributes()[ServiceClient::SERVICE_ATTRIBUTE] ?? null;
 
@@ -197,13 +256,30 @@ class Recorder
     }
 
     /**
-     * The path and query of a URL.
+     * Format the HTTP method, service name and request target.
      */
-    private static function target(string $url): string
+    private static function requestSummary(Request $request, string $service): string
+    {
+        return sprintf(
+            '%s %s %s',
+            $request->method(),
+            $service,
+            self::requestTarget($request->url()),
+        );
+    }
+
+    /**
+     * Extract the request path and decoded query string.
+     */
+    private static function requestTarget(string $url): string
     {
         $path = (string) parse_url($url, PHP_URL_PATH);
         $query = (string) parse_url($url, PHP_URL_QUERY);
 
-        return ($path === '' ? '/' : $path).($query === '' ? '' : '?'.urldecode($query));
+        if ($path === '') {
+            $path = '/';
+        }
+
+        return $query === '' ? $path : $path.'?'.urldecode($query);
     }
 }
