@@ -40,67 +40,30 @@ use Throwable;
 
 class MicroserviceServiceProvider extends ServiceProvider
 {
-    /**
-     * Register application services.
-     */
+    private const CONFIG_PATH = __DIR__.'/../config/microservice.php';
+
     public function register(): void
     {
-        $this->mergeConfigFrom(__DIR__.'/../config/microservice.php', 'microservice');
-
+        $this->mergeConfigFrom(self::CONFIG_PATH, 'microservice');
         $this->registerCacheStore();
 
         $this->app->singleton(ManifestRepository::class);
         $this->app->singleton(Gateway::class);
+
         $this->app->scoped(ResponseMemo::class);
         $this->app->scoped(RequestTiming::class);
         $this->app->singleton(ServiceClient::class);
+
         $this->app->singleton(Connection::class);
         $this->app->singleton(MessageBus::class);
         $this->app->singleton(Listener::class);
         $this->app->singleton(HandlerDiscovery::class);
         $this->app->singleton(ConnectionFactory::class);
+
         $this->app->singleton(LogStore::class);
         $this->app->singleton(LogChannels::class);
     }
 
-    /**
-     * Resolve the configured shared cache store when needed.
-     */
-    private function registerCacheStore(): void
-    {
-        $this->app->when([
-            Idempotency::class,
-            ManifestRepository::class,
-        ])->needs(CacheRepository::class)->give(static function (Application $app): CacheRepository {
-            $name = config('microservice.cache.store');
-            $store = is_string($name) && $name !== '' ? $app['cache']->store($name) : $app->make(CacheRepository::class);
-
-            self::assertSharedCache($app, is_string($name) && $name !== '' ? $name : (string) config('cache.default'), $store);
-
-            return $store;
-        });
-    }
-
-    /**
-     * Ensure the cache store is shared and supports atomic locks.
-     */
-    private static function assertSharedCache(Application $app, string $name, CacheRepository $store): void
-    {
-        $driver = config("cache.stores.$name.driver");
-        $local = $app->environment('testing') ? ['file', 'apc', 'null'] : ['array', 'file', 'apc', 'null'];
-
-        if (in_array($driver, $local, true)) {
-            throw new RuntimeException("The microservice package needs a cache shared by every instance of the service, but the [$name] store uses the local [$driver] driver. Use redis, memcached, dynamodb or database, or point microservice.cache.store at such a store.");
-        }
-
-        if (! $store->getStore() instanceof LockProvider) {
-            throw new RuntimeException("The [$name] cache store does not support atomic locks, which the microservice package requires.");
-        }
-    }
-
-    /**
-     * Bootstrap application services.
-     */
     public function boot(): void
     {
         $this->registerResponses();
@@ -109,65 +72,81 @@ class MicroserviceServiceProvider extends ServiceProvider
         $this->registerGatewayRefresh();
         $this->registerWorkerHeartbeat();
         $this->registerLogs();
-
         $this->registerAbout();
 
         $this->loadRoutesFrom(__DIR__.'/../routes/microservice.php');
 
         if ($this->app->runningInConsole()) {
-            $this->publishes([
-                __DIR__.'/../config/microservice.php' => config_path('microservice.php'),
-            ], 'microservice-config');
-
-            $this->commands([
-                SyncCommand::class,
-                ListenCommand::class,
-                EventsCommand::class,
-                EmitCommand::class,
-            ]);
+            $this->registerConsole();
         }
     }
 
+    private function registerCacheStore(): void
+    {
+        $this->app
+            ->when([Idempotency::class, ManifestRepository::class])
+            ->needs(CacheRepository::class)
+            ->give(self::resolveSharedCache(...));
+    }
+
     /**
-     * Let the bridge extension write the responses.
+     * Preserve the application's cache binding when no store is specified.
      */
+    private static function resolveSharedCache(Application $app): CacheRepository
+    {
+        $name = config('microservice.cache.store');
+
+        if (is_string($name) && $name !== '') {
+            $store = $app['cache']->store($name);
+        } else {
+            $store = $app->make(CacheRepository::class);
+            $name = (string) config('cache.default');
+        }
+
+        self::assertSharedCache($app, $name, $store);
+
+        return $store;
+    }
+
+    private static function assertSharedCache(Application $app, string $name, CacheRepository $store): void
+    {
+        $driver = config("cache.stores.$name.driver");
+        $localDrivers = ['file', 'apc', 'null'];
+
+        if (! $app->environment('testing')) {
+            $localDrivers[] = 'array';
+        }
+
+        if (in_array($driver, $localDrivers, true)) {
+            throw new RuntimeException(
+                "The microservice package needs a cache shared by every instance of the service, "
+                ."but the [$name] store uses the local [$driver] driver. "
+                .'Use redis, memcached, dynamodb or database, or point microservice.cache.store at such a store.'
+            );
+        }
+
+        if (! $store->getStore() instanceof LockProvider) {
+            throw new RuntimeException(
+                "The [$name] cache store does not support atomic locks, which the microservice package requires."
+            );
+        }
+    }
+
     private function registerResponses(): void
     {
-        if (config('microservice.bridge')) {
-            $this->app->singleton(ResponseFactoryContract::class, static fn (Application $app): ResponseFactory => new ResponseFactory($app->make(ViewFactory::class), $app->make('redirect')));
+        if (! config('microservice.bridge')) {
+            return;
         }
+
+        $this->app->singleton(
+            ResponseFactoryContract::class,
+            static fn (Application $app): ResponseFactory => new ResponseFactory(
+                $app->make(ViewFactory::class),
+                $app->make('redirect'),
+            ),
+        );
     }
 
-    /**
-     * Register the package configuration status with the about command.
-     */
-    private function registerAbout(): void
-    {
-        AboutCommand::add('Microservice', fn (): array => [
-            'Service' => (string) config('microservice.name'),
-            'Cache store' => self::status(fn () => $this->app->make(ManifestRepository::class), (string) (config('microservice.cache.store') ?: config('cache.default'))),
-            'Services' => (string) config('microservice.url'),
-            'Message bus' => config('microservice.bus.enabled') ? 'exchange '.config('microservice.bus.exchange') : 'disabled',
-        ]);
-    }
-
-    /**
-     * "OK" (or the given text) when the check passes, the reason it fails otherwise.
-     */
-    private static function status(callable $check, string $ok = 'OK'): string
-    {
-        try {
-            $check();
-
-            return "<fg=green;options=bold>$ok</>";
-        } catch (Throwable $e) {
-            return '<fg=red;options=bold>'.$e->getMessage().'</>';
-        }
-    }
-
-    /**
-     * Register console schedule for manifest synchronization.
-     */
     protected function registerSchedule(): void
     {
         $interval = (int) config('microservice.manifest.sync_interval', 5);
@@ -176,14 +155,11 @@ class MicroserviceServiceProvider extends ServiceProvider
             return;
         }
 
-        $this->callAfterResolving(Schedule::class, function (Schedule $schedule) use ($interval): void {
+        $this->callAfterResolving(Schedule::class, static function (Schedule $schedule) use ($interval): void {
             $schedule->command(SyncCommand::class)->cron("*/{$interval} * * * *");
         });
     }
 
-    /**
-     * Sync manifests when the application is optimized.
-     */
     protected function registerOptimize(): void
     {
         if (SyncCommand::services() !== []) {
@@ -192,7 +168,7 @@ class MicroserviceServiceProvider extends ServiceProvider
     }
 
     /**
-     * Register gateway routes again before routing, once the manifests change.
+     * Refresh routes before matching without initializing an unused gateway.
      */
     protected function registerGatewayRefresh(): void
     {
@@ -203,9 +179,6 @@ class MicroserviceServiceProvider extends ServiceProvider
         });
     }
 
-    /**
-     * Touch the heartbeat file from queue:work, if one is configured.
-     */
     protected function registerWorkerHeartbeat(): void
     {
         $path = (string) config('microservice.queue.heartbeat');
@@ -217,9 +190,6 @@ class MicroserviceServiceProvider extends ServiceProvider
         (new WorkerHeartbeat($path))->subscribe($this->app['events']);
     }
 
-    /**
-     * Keep the application log, queries, jobs, tasks and service calls in the log store.
-     */
     protected function registerLogs(): void
     {
         if (! config('microservice.logs.enabled')) {
@@ -227,36 +197,86 @@ class MicroserviceServiceProvider extends ServiceProvider
         }
 
         $this->registerLogChannel();
-        $this->app->make(Recorder::class)->subscribe($this->app['events']);
 
-        $this->app['events']->listen(CommandStarting::class, function (CommandStarting $event): void {
+        $events = $this->app['events'];
+        $this->app->make(Recorder::class)->subscribe($events);
+
+        $events->listen(CommandStarting::class, function (CommandStarting $event): void {
             $this->app->make(LogStore::class)->runs((string) $event->command);
         });
     }
 
-    /**
-     * Keep the records of the default stack channel in the log store as well.
-     */
     private function registerLogChannel(): void
     {
-        config(['logging.channels.microservice' => [
-            'driver' => 'monolog',
-            'handler' => LogHandler::class,
-            'formatter' => 'default',
-            'level' => config('microservice.logs.level', 'debug'),
-        ]]);
+        config([
+            'logging.channels.microservice' => [
+                'driver' => 'monolog',
+                'handler' => LogHandler::class,
+                'formatter' => 'default',
+                'level' => config('microservice.logs.level', 'debug'),
+            ],
+        ]);
 
+        $this->addToDefaultLogStack();
+    }
+
+    private function addToDefaultLogStack(): void
+    {
         $default = (string) config('logging.default');
-        $channels = (array) config("logging.channels.$default.channels", []);
+        $stack = "logging.channels.$default";
 
-        if (config("logging.channels.$default.driver") !== 'stack' || in_array('microservice', $channels, true)) {
+        if (config("$stack.driver") !== 'stack') {
             return;
         }
 
-        config(["logging.channels.$default.channels" => ['microservice', ...$channels]]);
+        $channels = (array) config("$stack.channels", []);
 
+        if (in_array('microservice', $channels, true)) {
+            return;
+        }
+
+        config(["$stack.channels" => ['microservice', ...$channels]]);
+
+        // Rebuild the stack on its next use if logging has already started.
         if ($this->app->resolved('log')) {
             $this->app['log']->forgetChannel($default);
         }
+    }
+
+    private function registerAbout(): void
+    {
+        AboutCommand::add('Microservice', fn (): array => [
+            'Service' => (string) config('microservice.name'),
+            'Cache store' => $this->cacheStatus(),
+            'Services' => (string) config('microservice.url'),
+            'Message bus' => config('microservice.bus.enabled')
+                ? 'exchange '.config('microservice.bus.exchange')
+                : 'disabled',
+        ]);
+    }
+
+    private function cacheStatus(): string
+    {
+        $name = (string) (config('microservice.cache.store') ?: config('cache.default'));
+
+        try {
+            $this->app->make(ManifestRepository::class);
+
+            return "<fg=green;options=bold>$name</>";
+        } catch (Throwable $exception) {
+            return '<fg=red;options=bold>'.$exception->getMessage().'</>';
+        }
+    }
+
+    private function registerConsole(): void
+    {
+        $this->publishes([self::CONFIG_PATH => config_path('microservice.php')], 'microservice-config');
+
+        $this->commands([
+            SyncCommand::class,
+            ListenCommand::class,
+            EventsCommand::class,
+            EmitCommand::class,
+        ]);
     }
 }
