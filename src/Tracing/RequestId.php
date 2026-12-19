@@ -5,34 +5,49 @@ declare(strict_types=1);
 namespace Jurager\Microservice\Tracing;
 
 /**
- * Request IDs as their senders generated them.
+ * Generate stable request IDs and restore IDs marked by Envoy.
  */
 final class RequestId
 {
-    /**
-     * What Envoy writes over the version nibble of a request ID it traces.
-     */
+    private const string VERSION = '4';
+
+    private const int HEX_VERSION_OFFSET = 12;
+    private const int HEX_VARIANT_OFFSET = 16;
+
+    private const int UUID_VERSION_OFFSET = 14;
+
     private const array TRACE_MARKS = ['9', 'a', 'b'];
 
     /**
-     * The request ID of an operation: the same key always gives the same UUID v4.
+     * Derive a deterministic ID with the version and variant bits of a UUID v4.
      */
     public static function for(string $key): string
     {
-        $hash = substr(hash('sha256', $key), 0, 32);
-        $hash[12] = '4';
-        $hash[16] = dechex(hexdec($hash[16]) & 0x3 | 0x8);
+        $hex = substr(hash('sha256', $key), 0, 32);
+        $hex[self::HEX_VERSION_OFFSET] = self::VERSION;
 
-        return vsprintf('%s%s-%s-%s-%s-%s%s%s', str_split($hash, 4));
+        // Set the two highest bits of the variant digit to 10.
+        $variant = hexdec($hex[self::HEX_VARIANT_OFFSET]);
+        $hex[self::HEX_VARIANT_OFFSET] = dechex(($variant & 0x3) | 0x8);
+
+        return vsprintf('%s%s-%s-%s-%s-%s%s%s', str_split($hex, 4));
     }
 
     /**
-     * Undo the trace mark an Envoy proxy, such as an Istio sidecar, puts into a UUID v4 request ID on the way.
+     * Restore the version digit that Envoy replaces when tracing a request.
      */
     public static function original(string $requestId): string
     {
-        return strlen($requestId) === 36 && in_array($requestId[14], self::TRACE_MARKS, true)
-            ? substr_replace($requestId, '4', 14, 1)
-            : $requestId;
+        if (strlen($requestId) !== 36) {
+            return $requestId;
+        }
+
+        $version = $requestId[self::UUID_VERSION_OFFSET];
+
+        if (in_array($version, self::TRACE_MARKS, true)) {
+            $requestId[self::UUID_VERSION_OFFSET] = self::VERSION;
+        }
+
+        return $requestId;
     }
 }
