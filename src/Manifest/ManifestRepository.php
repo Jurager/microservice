@@ -10,63 +10,60 @@ use Illuminate\Contracts\Cache\Repository as Cache;
 use Illuminate\Support\Str;
 
 /**
- * Store and retrieve service manifests from the shared cache.
+ * Manage service manifests in the shared cache.
  */
 class ManifestRepository
 {
     private const string PREFIX = 'microservice:manifest:';
 
-    /**
-     * List of every service with a stored manifest.
-     */
     private const string INDEX = 'microservice:manifests';
 
-    /**
-     * Changes whenever a manifest is stored.
-     */
     private const string VERSION = 'microservice:manifests:version';
 
-    /** @param  int  $ttl  Seconds a stored manifest lives; zero keeps it until it is replaced. */
+    private const string INDEX_LOCK = self::INDEX.'_lock';
+
+    /**
+     * @param  int  $ttl  Manifest lifetime in seconds, or zero for indefinite storage.
+     */
     public function __construct(
         private readonly Cache $cache,
-        #[Config('microservice.manifest.ttl', 0)] private readonly int $ttl = 0,
+        #[Config('microservice.manifest.ttl', 0)]
+        private readonly int $ttl = 0,
     ) {
     }
 
-    /**
-     * The stored manifest of a service.
-     */
     public function get(string $service): ?array
     {
-        return $this->cache->get(self::PREFIX.$service);
+        return $this->cache->get(self::key($service));
     }
 
     public function has(string $service): bool
     {
-        return $this->cache->has(self::PREFIX.$service);
+        return $this->cache->has(self::key($service));
     }
 
     /**
-     * Get stored manifests by service name.
+     * Retrieve all available manifests, sorted by service name.
      *
      * @return array<string, array>
      */
     public function all(): array
     {
-        $services = $this->cache->get(self::INDEX, []);
+        $services = $this->services();
 
-        if (! is_array($services) || $services === []) {
+        if ($services === []) {
             return [];
         }
 
-        $stored = $this->cache->many(array_map(static fn (string $service): string => self::PREFIX.$service, $services));
-
+        $keys = array_map(self::key(...), $services);
         $manifests = [];
 
-        foreach ($stored as $manifest) {
-            if (isset($manifest['service'])) {
-                $manifests[$manifest['service']] = $manifest;
+        foreach ($this->cache->many($keys) as $manifest) {
+            if (! isset($manifest['service'])) {
+                continue;
             }
+
+            $manifests[$manifest['service']] = $manifest;
         }
 
         ksort($manifests);
@@ -75,7 +72,7 @@ class ManifestRepository
     }
 
     /**
-     * The current version of the stored manifests.
+     * Get the current version of the manifest collection.
      */
     public function version(): ?string
     {
@@ -85,7 +82,7 @@ class ManifestRepository
     }
 
     /**
-     * Store a manifest, stamped with the time it was synced.
+     * Store a manifest and invalidate the previous collection version.
      */
     public function store(array $manifest): void
     {
@@ -95,15 +92,13 @@ class ManifestRepository
             return;
         }
 
-        $this->cache->put(self::PREFIX.$service, [...$manifest, 'synced_at' => now()->toIso8601String()], $this->lifetime());
-
+        $this->persist($service, $manifest);
         $this->addToIndex($service);
-
         $this->renewVersion();
     }
 
     /**
-     * Mark a stored manifest as synced again, listing it if the index missed it.
+     * Refresh the synchronization timestamp and restore missing index entries.
      */
     public function touch(string $service): void
     {
@@ -113,41 +108,81 @@ class ManifestRepository
             return;
         }
 
-        $this->cache->put(self::PREFIX.$service, [...$manifest, 'synced_at' => now()->toIso8601String()], $this->lifetime());
+        $this->persist($service, $manifest);
 
         if ($this->addToIndex($service)) {
             $this->renewVersion();
         }
     }
 
-    private function renewVersion(): void
+    private static function key(string $service): string
     {
-        $this->cache->forever(self::VERSION, (string) Str::uuid());
+        return self::PREFIX.$service;
     }
 
     /**
-     * List the service among those with a manifest, unless it already is.
+     * Get the names of indexed services.
+     *
+     * @return list<string>
+     */
+    private function services(): array
+    {
+        $services = $this->cache->get(self::INDEX, []);
+
+        return is_array($services) ? $services : [];
+    }
+
+    /**
+     * Write the manifest with a fresh synchronization timestamp.
+     */
+    private function persist(string $service, array $manifest): void
+    {
+        $manifest['synced_at'] = now()->toIso8601String();
+
+        $this->cache->put(
+            self::key($service),
+            $manifest,
+            $this->ttl > 0 ? $this->ttl : null,
+        );
+    }
+
+    /**
+     * Add a service to the index if it is not already listed.
      */
     private function addToIndex(string $service): bool
     {
-        if (in_array($service, $this->cache->get(self::INDEX, []), true)) {
+        if (in_array($service, $this->services(), true)) {
             return false;
         }
 
         try {
-            $this->cache->lock(self::INDEX.'_lock', 10)->block(5, function () use ($service): void {
-                $this->cache->put(self::INDEX, array_values(array_unique([...$this->cache->get(self::INDEX, []), $service])));
+            $lock = $this->cache->lock(self::INDEX_LOCK, 10);
+
+            return $lock->block(5, function () use ($service): bool {
+                $services = $this->services();
+
+                // Another process may have added the service while we waited.
+                if (in_array($service, $services, true)) {
+                    return false;
+                }
+
+                $services[] = $service;
+
+                $this->cache->put(self::INDEX, $services);
+
+                return true;
             });
         } catch (LockTimeoutException) {
-            // The manifest itself is stored; the index catches up on the next sync.
+            // The next synchronization will retry the index update.
             return false;
         }
-
-        return true;
     }
 
-    private function lifetime(): ?int
+    /**
+     * Generate a new version for the manifest collection.
+     */
+    private function renewVersion(): void
     {
-        return $this->ttl > 0 ? $this->ttl : null;
+        $this->cache->forever(self::VERSION, (string) Str::uuid());
     }
 }
