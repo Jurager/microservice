@@ -223,7 +223,7 @@ class ProxyControllerTest extends TestCase
     {
         $this->getJson('/api/orders');
 
-        foreach (['X-Forwarded-Host', 'X-Forwarded-Proto', 'X-Forwarded-Port', 'X-Gateway-Base-Url'] as $header) {
+        foreach (['X-Forwarded-Host', 'X-Forwarded-Proto', 'X-Forwarded-Port'] as $header) {
             $this->assertTrue($this->forwarded()->hasHeader($header), "$header is forwarded.");
         }
 

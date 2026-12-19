@@ -41,7 +41,6 @@ class ManifestBuilderTest extends TestCase
         $this->assertSame('test-service', $manifest['service']);
         $this->assertNotEmpty($manifest['routes']);
         $this->assertArrayHasKey('timestamp', $manifest);
-        $this->assertArrayHasKey('base_url', $manifest);
 
         $methods = array_merge(...array_column($manifest['routes'], 'methods'));
         $this->assertContains('GET', $methods);
@@ -91,7 +90,7 @@ class ManifestBuilderTest extends TestCase
     {
         $manifest = [
             'service' => 'pim',
-            'routes' => [['method' => 'GET', 'uri' => '/api/products']],
+            'routes' => [['methods' => ['GET'], 'uri' => '/api/products']],
             'timestamp' => now()->toIso8601String(),
         ];
 
@@ -117,7 +116,8 @@ class ManifestBuilderTest extends TestCase
                 $callback();
 
                 return true;
-            });
+            })
+            ->andReturn(true);
 
         $this->cache->shouldReceive('forever')
             ->once()
@@ -136,7 +136,7 @@ class ManifestBuilderTest extends TestCase
 
         $this->cache->shouldReceive('get')->with('microservice:manifests', [])->andReturn([]);
         $this->cache->shouldReceive('lock')->once()->andReturn($lock = Mockery::mock());
-        $lock->shouldReceive('block')->once();
+        $lock->shouldReceive('block')->once()->andReturn(true);
         $this->cache->shouldReceive('forever')->once();
 
         $this->repository()->store(['service' => 'pim', 'routes' => []]);
@@ -152,7 +152,7 @@ class ManifestBuilderTest extends TestCase
 
         $this->cache->shouldReceive('get')->with('microservice:manifests', [])->andReturn([]);
         $this->cache->shouldReceive('lock')->once()->andReturn($lock = Mockery::mock());
-        $lock->shouldReceive('block')->once();
+        $lock->shouldReceive('block')->once()->andReturn(true);
         $this->cache->shouldReceive('forever')->once();
 
         $this->repository()->store(['service' => 'pim', 'routes' => []]);

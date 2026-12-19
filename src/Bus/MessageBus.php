@@ -13,14 +13,13 @@ use Illuminate\Support\Facades\Context;
 use Illuminate\Support\Str;
 use JsonException;
 use Jurager\Microservice\Events\MessagePublished;
-use Jurager\Microservice\Signing\Signer;
 use PhpAmqpLib\Exception\AMQPExceptionInterface;
 use PhpAmqpLib\Message\AMQPMessage;
 use Psr\Log\LoggerInterface;
 use Throwable;
 
 /**
- * Publish signed events through RabbitMQ.
+ * Publish events through RabbitMQ.
  */
 readonly class MessageBus
 {
@@ -32,7 +31,6 @@ readonly class MessageBus
      * @param  bool  $afterCommit  Inside a database transaction, publish once it commits — never for work rolled back.
      */
     public function __construct(
-        private Signer $signer,
         private Connection $connection,
         private LoggerInterface $logger,
         private ConnectionResolverInterface $db,
@@ -60,8 +58,8 @@ readonly class MessageBus
             return;
         }
 
-        // Signed once, so a retry sends the same event rather than a new one.
-        $envelope = $this->signedEnvelope($type, $payload, $occurredAt);
+        // Built once, so a retry sends the same event rather than a new one.
+        $envelope = $this->envelope($type, $payload, $occurredAt);
 
         if ($this->afterCommit) {
             $this->db->connection()->afterCommit(fn () => $this->deliver($type, $envelope));
@@ -70,37 +68,6 @@ readonly class MessageBus
         }
 
         $this->deliver($type, $envelope);
-    }
-
-    /**
-     * Verify an envelope's signature against the public key certified for the publishing service.
-     */
-    public function verify(array $envelope): bool
-    {
-        if (! $this->signer->enabled()) {
-            return true;
-        }
-
-        $signature = $envelope['signature'] ?? null;
-        $service = $envelope['service'] ?? null;
-        $certificate = $envelope['certificate'] ?? null;
-
-        if (! is_string($signature) || $signature === ''
-            || ! is_string($service) || $service === ''
-            || ! is_string($certificate) || $certificate === '') {
-            return false;
-        }
-
-        // A service publishes only its own events, named "{service}.{entity}.{event}".
-        if (! str_starts_with((string) ($envelope['type'] ?? ''), $service.'.')) {
-            return false;
-        }
-
-        try {
-            return $this->signer->verifyRaw(self::canonicalize($envelope), $signature, $certificate, $service);
-        } catch (Throwable) {
-            return false;
-        }
     }
 
     /**
@@ -161,14 +128,10 @@ readonly class MessageBus
         $channel->wait_for_pending_acks_returns($this->confirmTimeout);
     }
 
-    /**
-     * @return array<string, mixed>
-     *
-     * @throws JsonException
-     */
-    private function signedEnvelope(string $type, array $payload, ?DateTimeInterface $occurredAt): array
+    /** @return array<string, mixed> */
+    private function envelope(string $type, array $payload, ?DateTimeInterface $occurredAt): array
     {
-        $envelope = [
+        return [
             'id' => (string) Str::uuid(),
             'type' => $type,
             'service' => $this->service,
@@ -176,11 +139,6 @@ readonly class MessageBus
             'request_id' => Context::get('request_id'),
             'payload' => $payload,
         ];
-
-        $envelope['signature'] = $this->signer->signRaw(self::canonicalize($envelope));
-        $envelope['certificate'] = $this->signer->certificate();
-
-        return $envelope;
     }
 
     /** @throws JsonException */
@@ -194,22 +152,5 @@ readonly class MessageBus
                 'message_id' => $envelope['id'],
             ],
         );
-    }
-
-    /**
-     * Encode the signed envelope fields, excluding the signature and certificate.
-     *
-     * @throws JsonException
-     */
-    private static function canonicalize(array $envelope): string
-    {
-        return json_encode([
-            'id' => $envelope['id'] ?? null,
-            'type' => $envelope['type'] ?? null,
-            'service' => $envelope['service'] ?? null,
-            'occurred_at' => $envelope['occurred_at'] ?? null,
-            'request_id' => $envelope['request_id'] ?? null,
-            'payload' => $envelope['payload'] ?? null,
-        ], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR);
     }
 }

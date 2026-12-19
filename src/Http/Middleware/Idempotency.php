@@ -7,11 +7,9 @@ namespace Jurager\Microservice\Http\Middleware;
 use Closure;
 use Illuminate\Container\Attributes\Config;
 use Illuminate\Contracts\Cache\Lock;
-use Illuminate\Contracts\Cache\LockProvider;
 use Illuminate\Contracts\Cache\Repository as Cache;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
-use Jurager\Microservice\Events\IdempotentRequestDetected;
 use Jurager\Microservice\Exceptions\DuplicateRequestException;
 use Jurager\Microservice\Exceptions\InvalidCacheStateException;
 use Jurager\Microservice\Exceptions\InvalidRequestIdException;
@@ -20,25 +18,28 @@ use Symfony\Component\HttpFoundation\Response;
 use Symfony\Component\HttpFoundation\StreamedResponse;
 
 /**
- * Replay responses for requests with the same ID, method, and path.
+ * Prevent duplicate requests by replaying previously successful responses.
  */
 class Idempotency
 {
     /**
-     * Response headers that describe the original delivery rather than the resource.
+     * Headers that should never be replayed.
      */
     private const array VOLATILE_HEADERS = ['date', 'set-cookie'];
 
     /**
-     * @param  int  $ttl  Seconds a response is kept for replay.
-     * @param  int  $lockTimeout  Most seconds a request may hold its lock.
-     * @param  int  $maxBodySize  Largest body, in bytes, worth keeping; zero removes the limit.
+     * @param  int  $ttl  Response cache lifetime in seconds.
+     * @param  int  $lockTimeout  Lock lifetime in seconds.
+     * @param  int  $maxBodySize  Maximum response size in bytes, or zero for unlimited.
      */
     public function __construct(
         private readonly Cache $cache,
-        #[Config('microservice.idempotency.ttl', 86400)] private readonly int $ttl = 86400,
-        #[Config('microservice.idempotency.lock_timeout', 10)] private readonly int $lockTimeout = 10,
-        #[Config('microservice.idempotency.max_body_size', 1048576)] private readonly int $maxBodySize = 1048576,
+        #[Config('microservice.idempotency.ttl', 86400)]
+        private readonly int $ttl = 86400,
+        #[Config('microservice.idempotency.lock_timeout', 10)]
+        private readonly int $lockTimeout = 10,
+        #[Config('microservice.idempotency.max_body_size', 1048576)]
+        private readonly int $maxBodySize = 1048576,
     ) {
     }
 
@@ -51,70 +52,89 @@ class Idempotency
         $requestId = (string) $request->header('X-Request-Id');
 
         if (! Str::isUuid($requestId)) {
-            throw new InvalidRequestIdException("X-Request-Id must be a valid UUID. Received: $requestId");
+            throw new InvalidRequestIdException($requestId);
         }
 
         $key = $this->key($request, $requestId);
+        $cached = $this->cachedResponse($key);
 
-        if (($cached = $this->cache->get($key)) !== null) {
-            return $this->replay($cached, $requestId, $request);
+        if ($cached !== null) {
+            return $cached;
         }
 
         $lock = $this->lock($key);
 
         if (! $lock->get()) {
-            // Another process is handling the same request — it may have finished meanwhile.
-            if (($cached = $this->cache->get($key)) !== null) {
-                return $this->replay($cached, $requestId, $request);
-            }
-
-            throw new DuplicateRequestException();
+            // The concurrent request may have already completed.
+            return $this->cachedResponse($key) ?? throw new DuplicateRequestException();
         }
 
         try {
-            // The first holder may have stored its response between our read and the lock.
-            if (($cached = $this->cache->get($key)) !== null) {
-                return $this->replay($cached, $requestId, $request);
-            }
-
-            $response = $next($request);
-
-            if ($response->isSuccessful()) {
-                $this->store($key, $response);
-            }
-
-            return $response;
+            // Another request may have populated the cache before we acquired the lock.
+            return $this->cachedResponse($key) ?? $this->process($request, $next, $key);
         } finally {
             $lock->release();
         }
     }
 
     /**
-     * Cache key for a request id, scoped to the method and path it was sent to.
+     * Process the request and cache successful responses.
+     */
+    protected function process(Request $request, Closure $next, string $key): Response
+    {
+        $response = $next($request);
+
+        if ($response->isSuccessful()) {
+            $this->store($key, $response);
+        }
+
+        return $response;
+    }
+
+    /**
+     * Scope the cache key to the request method, path and original ID.
      */
     protected function key(Request $request, string $requestId): string
     {
-        return 'microservice:idempotency:'.sha1($request->method().' /'.ltrim($request->path(), '/').' '.RequestId::original($requestId));
+        $signature = sprintf(
+            '%s /%s %s',
+            $request->method(),
+            ltrim($request->path(), '/'),
+            RequestId::original($requestId),
+        );
+
+        return 'microservice:idempotency:'.sha1($signature);
     }
 
+    /**
+     * Create a lock for the given request.
+     */
     protected function lock(string $key): Lock
     {
         if ($this->lockTimeout <= 0) {
-            throw new InvalidCacheStateException('Idempotency lock_timeout must be greater than 0.');
+            throw new InvalidCacheStateException(
+                'Idempotency lock_timeout must be greater than 0.'
+            );
         }
 
-        $store = $this->cache->getStore();
-
-        if (! $store instanceof LockProvider) {
-            throw new InvalidCacheStateException('Idempotency requires a cache store that supports atomic locks.');
-        }
-
-        return $store->lock($key.':lock', $this->lockTimeout);
+        return $this->cache->lock($key.':lock', $this->lockTimeout);
     }
 
+    /**
+     * Restore a cached response if available.
+     */
+    protected function cachedResponse(string $key): ?Response
+    {
+        $data = $this->cache->get($key);
+
+        return $data !== null ? $this->replay($data) : null;
+    }
+
+    /**
+     * Store the response for subsequent requests.
+     */
     protected function store(string $key, Response $response): void
     {
-        // Reading a streamed body means sending it; it is delivered as-is and never cached.
         if ($response instanceof StreamedResponse) {
             return;
         }
@@ -129,29 +149,30 @@ class Idempotency
             return;
         }
 
+        $headers = array_diff_key(
+            $response->headers->all(),
+            array_flip(self::VOLATILE_HEADERS),
+        );
+
         $this->cache->put($key, [
             'status' => $response->getStatusCode(),
-            'headers' => array_diff_key($response->headers->all(), array_flip(self::VOLATILE_HEADERS)),
+            'headers' => $headers,
             'content' => $content,
         ], $this->ttl);
     }
 
-    protected function replay(mixed $data, string $requestId, Request $request): Response
+    /**
+     * Rebuild the original response from cached data.
+     */
+    protected function replay(mixed $data): Response
     {
-        if (is_string($data)) {
-            $data = json_decode($data, true);
-        }
-
-        if (! is_array($data) || ! isset($data['status']) || ! is_string($data['content'] ?? null)) {
+        if (
+            ! is_array($data)
+            || ! isset($data['status'])
+            || ! is_string($data['content'] ?? null)
+        ) {
             throw new InvalidCacheStateException();
         }
-
-        IdempotentRequestDetected::dispatch(
-            $requestId,
-            $request->method(),
-            $request->path(),
-            $data['status'],
-        );
 
         return response($data['content'], $data['status'])
             ->withHeaders($data['headers'] ?? [])

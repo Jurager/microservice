@@ -6,13 +6,14 @@
 [![License](https://poser.pugx.org/jurager/microservice/license)](https://packagist.org/packages/jurager/microservice)
 [![Ko-fi](https://img.shields.io/badge/Ko--fi-support-FF5E5B?logo=ko-fi&logoColor=white)](https://ko-fi.com/jurager01)
 
-A Laravel package for secure communication between microservices.
+A Laravel package for communication between microservices.
 
-- Signed HTTP requests and service discovery
+- HTTP requests between services
 - Gateway routes
-- JSON:API resources and responses
+- Responses of other services as Eloquent models
+- Binary frames between services with the [bridge](https://github.com/Jurager/bridge) extension
 - RabbitMQ events
-- Service logs readable from a gateway
+- Service logs
 
 ```php
 use Jurager\Microservice\Facades\Microservice;

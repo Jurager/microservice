@@ -10,59 +10,68 @@ use Illuminate\Contracts\Redis\Factory as Redis;
 use Throwable;
 
 /**
- * The latest log records of the service, kept in Redis as one list per type.
+ * Store recent log records in Redis, grouped by type.
  */
 class LogStore
 {
+    private const string COMPONENT_ENV = 'SERVICE_LOGS_COMPONENT';
+
     private readonly string $host;
 
     private ?string $component;
 
     /**
-     * @param  int  $maxRecords  Records kept for each type.
-     * @param  array<string, string>  $components  The component of the processes each command starts.
+     * @param  int  $maxRecords  Maximum number of records per log type.
+     * @param  array<string, string>  $components  Component names mapped by command.
      */
     public function __construct(
         private readonly Redis $redis,
-        #[Config('microservice.logs.connection', 'default')] private readonly string $connection = 'default',
-        #[Config('microservice.logs.max_records', 1000)] private readonly int $maxRecords = 1000,
-        #[Config('microservice.logs.components', [])] private readonly array $components = [],
+        #[Config('microservice.logs.connection', 'default')]
+        private readonly string $connection = 'default',
+        #[Config('microservice.logs.max_records', 1000)]
+        private readonly int $maxRecords = 1000,
+        #[Config('microservice.logs.components', [])]
+        private readonly array $components = [],
     ) {
         $this->host = (string) gethostname();
-        $this->component = getenv('SERVICE_LOGS_COMPONENT') ?: null;
+        $this->component = getenv(self::COMPONENT_ENV) ?: null;
     }
 
     /**
-     * Keep a record, dropping the oldest of its type beyond the limit.
+     * Prepend a record and discard older entries beyond the retention limit.
      */
     public function push(LogType $type, string $record): void
     {
         $key = self::key($type);
 
         try {
-            $this->redis->connection($this->connection)->pipeline(function ($pipe) use ($key, $record): void {
+            $connection = $this->redis->connection($this->connection);
+
+            $connection->pipeline(function ($pipe) use ($key, $record): void {
                 $pipe->lpush($key, $record);
                 $pipe->ltrim($key, 0, $this->maxRecords - 1);
             });
         } catch (Throwable) {
-            // A record that cannot be kept must not fail the request or job that logs.
+            // Logging failures must not interrupt the current request or job.
         }
     }
 
     /**
-     * Records matching the query, newest first, and whether older ones were left out.
+     * Retrieve matching log entries, newest first.
      *
      * @return array{entries: list<array<string, mixed>>, more: bool}
      */
     public function read(LogQuery $query): array
     {
-        $search = $query->search === null ? null : substr((string) json_encode($query->search, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES), 1, -1);
+        $search = self::searchTerm($query->search);
         $entries = [];
 
-        foreach ((array) $this->redis->connection($this->connection)->lrange(self::key($query->type), 0, -1) as $line) {
-            if (! is_string($line)
-                || ($search !== null && mb_stripos($line, $search) === false)
-                || ($query->requestId !== null && ! str_contains($line, $query->requestId))) {
+        $records = $this->redis
+            ->connection($this->connection)
+            ->lrange(self::key($query->type), 0, -1);
+
+        foreach ((array) $records as $line) {
+            if (! is_string($line) || ! self::matchesLine($line, $search, $query->requestId)) {
                 continue;
             }
 
@@ -74,6 +83,7 @@ class LogStore
 
             $time = self::time($record);
 
+            // Records are ordered newest first.
             if ($query->from !== null && $time !== null && $time < $query->from) {
                 break;
             }
@@ -82,40 +92,32 @@ class LogStore
                 continue;
             }
 
+            // One additional match confirms that more entries are available.
             if (count($entries) === $query->limit) {
                 return ['entries' => $entries, 'more' => true];
             }
 
-            $extra = (array) ($record['extra'] ?? []);
-
-            $entries[] = [
-                'id' => substr(md5($line), 0, 16),
-                'datetime' => $record['datetime'] ?? null,
-                'level' => strtolower((string) ($record['level_name'] ?? '')),
-                'message' => $record['message'] ?? '',
-                'context' => $record['context'] ?? [],
-                'extra' => array_diff_key($extra, ['host' => true, 'component' => true]),
-                'host' => $extra['host'] ?? null,
-                'component' => $extra['component'] ?? null,
-            ];
+            $entries[] = self::formatEntry($record, $line);
         }
 
         return ['entries' => $entries, 'more' => false];
     }
 
     /**
-     * The host and the component of this process, added to every record.
+     * Identify the host and component producing the log records.
      *
      * @return array{host: string, component: string}
      */
     public function origin(): array
     {
-        return ['host' => $this->host, 'component' => $this->component ?? 'app'];
+        return [
+            'host' => $this->host,
+            'component' => $this->component ?? 'app',
+        ];
     }
 
     /**
-     * Name the component of this process after the first command it runs. The commands the
-     * process starts, such as scheduled tasks, inherit the name from its environment.
+     * Resolve the component from the first command and share it with child processes.
      */
     public function runs(string $command): void
     {
@@ -125,8 +127,10 @@ class LogStore
 
         $this->component = $this->components[$command] ?? $command;
 
-        putenv("SERVICE_LOGS_COMPONENT={$this->component}");
-        $_ENV['SERVICE_LOGS_COMPONENT'] = $_SERVER['SERVICE_LOGS_COMPONENT'] = $this->component;
+        putenv(self::COMPONENT_ENV.'='.$this->component);
+
+        $_ENV[self::COMPONENT_ENV] = $this->component;
+        $_SERVER[self::COMPONENT_ENV] = $this->component;
     }
 
     private static function key(LogType $type): string
@@ -134,7 +138,42 @@ class LogStore
         return 'microservice:logs:'.$type->value;
     }
 
-    /** @param  array<string, mixed>  $record */
+    /**
+     * Escape the search term to match its representation in the raw JSON.
+     */
+    private static function searchTerm(?string $search): ?string
+    {
+        if ($search === null) {
+            return null;
+        }
+
+        $encoded = json_encode($search, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES);
+
+        // Remove the surrounding JSON quotes.
+        return substr((string) $encoded, 1, -1);
+    }
+
+    /**
+     * Skip unrelated records before decoding JSON.
+     */
+    private static function matchesLine(string $line, ?string $search, ?string $requestId): bool
+    {
+        if ($search !== null && mb_stripos($line, $search) === false) {
+            return false;
+        }
+
+        if ($requestId !== null && ! str_contains($line, $requestId)) {
+            return false;
+        }
+
+        return true;
+    }
+
+    /**
+     * Apply filters that require a decoded record.
+     *
+     * @param  array<string, mixed>  $record
+     */
     private static function matches(array $record, ?DateTimeImmutable $time, LogQuery $query): bool
     {
         if ($query->level !== null && (int) ($record['level'] ?? 0) < $query->level->value) {
@@ -145,20 +184,58 @@ class LogStore
             return false;
         }
 
-        if ($query->component !== null && ($record['extra']['component'] ?? null) !== $query->component) {
+        $extra = $record['extra'] ?? [];
+
+        if ($query->component !== null && ($extra['component'] ?? null) !== $query->component) {
             return false;
         }
 
-        return $query->requestId === null || ($record['extra']['request_id'] ?? null) === $query->requestId;
+        if ($query->requestId !== null && ($extra['request_id'] ?? null) !== $query->requestId) {
+            return false;
+        }
+
+        return true;
     }
 
-    /** @param  array<string, mixed>  $record */
+    /**
+     * Parse the record timestamp, ignoring missing or invalid values.
+     *
+     * @param  array<string, mixed>  $record
+     */
     private static function time(array $record): ?DateTimeImmutable
     {
+        $datetime = $record['datetime'] ?? null;
+
+        if (! is_string($datetime)) {
+            return null;
+        }
+
         try {
-            return is_string($record['datetime'] ?? null) ? new DateTimeImmutable($record['datetime']) : null;
+            return new DateTimeImmutable($datetime);
         } catch (Throwable) {
             return null;
         }
+    }
+
+    /**
+     * Normalize a log record and expose its origin as top-level fields.
+     *
+     * @param  array<string, mixed>  $record
+     * @return array<string, mixed>
+     */
+    private static function formatEntry(array $record, string $line): array
+    {
+        $extra = (array) ($record['extra'] ?? []);
+
+        return [
+            'id' => substr(md5($line), 0, 16),
+            'datetime' => $record['datetime'] ?? null,
+            'level' => strtolower((string) ($record['level_name'] ?? '')),
+            'message' => $record['message'] ?? '',
+            'context' => $record['context'] ?? [],
+            'extra' => array_diff_key($extra, ['host' => true, 'component' => true]),
+            'host' => $extra['host'] ?? null,
+            'component' => $extra['component'] ?? null,
+        ];
     }
 }

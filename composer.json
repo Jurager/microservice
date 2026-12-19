@@ -18,7 +18,6 @@
     "require": {
         "php": "^8.4",
         "ext-curl": "*",
-        "ext-openssl": "*",
         "guzzlehttp/guzzle": "^7.0",
         "illuminate/cache": "^13.37",
         "illuminate/console": "^13.37",
@@ -28,13 +27,14 @@
         "illuminate/queue": "^13.37",
         "illuminate/routing": "^13.37",
         "illuminate/support": "^13.37",
-        "illuminate/validation": "^13.37",
-        "laravel/prompts": "^0.3",
         "php-amqplib/php-amqplib": "^3.7"
     },
     "require-dev": {
         "orchestra/testbench": "^11.0",
         "phpunit/phpunit": "^11.0|^12.0"
+    },
+    "suggest": {
+        "ext-bridge": "Lets services answer each other in binary frames instead of JSON and writes JSON faster (^1.0)."
     },
     "autoload": {
         "psr-4": {

@@ -5,7 +5,7 @@ declare(strict_types=1);
 namespace Jurager\Microservice\Logs;
 
 /**
- * The kinds of records kept in a container's log files, one file per kind and day.
+ * The kinds of records kept in the log store, one list per kind.
  */
 enum LogType: string
 {

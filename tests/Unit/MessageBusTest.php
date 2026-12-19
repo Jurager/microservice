@@ -9,7 +9,6 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 use Jurager\Microservice\Bus\Connection;
 use Jurager\Microservice\Bus\MessageBus;
-use Jurager\Microservice\Signing\Signer;
 use Jurager\Microservice\Tests\TestCase;
 use Mockery;
 use PhpAmqpLib\Channel\AMQPChannel;
@@ -18,7 +17,7 @@ use Psr\Log\LoggerInterface;
 
 class MessageBusTest extends TestCase
 {
-    public function test_publish_sends_signed_envelope_to_topic_exchange(): void
+    public function test_publish_sends_the_envelope_to_the_topic_exchange(): void
     {
         config()->set('microservice.name', 'sfm');
 
@@ -31,12 +30,10 @@ class MessageBusTest extends TestCase
                 return $exchange === 'events'
                     && $routingKey === 'sfm.site.updated'
                     && $msg->get('content_type') === 'application/json'
-                    && is_array($envelope)
+                    && array_keys($envelope) === ['id', 'type', 'service', 'occurred_at', 'request_id', 'payload']
                     && $envelope['type'] === 'sfm.site.updated'
                     && $envelope['service'] === 'sfm'
-                    && $envelope['payload'] === ['site_id' => 1]
-                    && is_string($envelope['signature'])
-                    && is_string($envelope['certificate']);
+                    && $envelope['payload'] === ['site_id' => 1];
             });
 
         $this->bindChannel($channel);
@@ -86,78 +83,6 @@ class MessageBusTest extends TestCase
         app(MessageBus::class)->publish('test-service.site.deleted', []);
     }
 
-    public function test_verify_accepts_envelope_signed_by_publish(): void
-    {
-        $captured = null;
-        $channel = Mockery::mock(AMQPChannel::class);
-        $channel->shouldReceive('basic_publish')
-            ->andReturnUsing(function (AMQPMessage $msg) use (&$captured): void {
-                $captured = json_decode($msg->getBody(), true);
-            });
-
-        $this->bindChannel($channel);
-
-        $bus = app(MessageBus::class);
-        $bus->publish('test-service.site.updated', ['site_id' => 42]);
-
-        $this->assertIsArray($captured);
-        $this->assertTrue($bus->verify($captured));
-    }
-
-    public function test_verify_rejects_envelope_with_tampered_payload(): void
-    {
-        $captured = null;
-        $channel = Mockery::mock(AMQPChannel::class);
-        $channel->shouldReceive('basic_publish')
-            ->andReturnUsing(function (AMQPMessage $msg) use (&$captured): void {
-                $captured = json_decode($msg->getBody(), true);
-            });
-
-        $this->bindChannel($channel);
-
-        $bus = app(MessageBus::class);
-        $bus->publish('test-service.site.updated', ['site_id' => 1]);
-
-        $captured['payload']['site_id'] = 999;
-
-        $this->assertFalse($bus->verify($captured));
-    }
-
-    public function test_verify_rejects_envelope_without_signature(): void
-    {
-        $this->assertFalse(app(MessageBus::class)->verify([
-            'type' => 'test-service.site.updated',
-            'payload' => ['site_id' => 1],
-        ]));
-    }
-
-    public function test_verify_rejects_envelope_with_certificate_for_a_different_service(): void
-    {
-        $signer = $this->app->make(Signer::class);
-
-        $envelope = [
-            'type' => 'test-service.site.updated',
-            'service' => 'never-trusted',
-            'occurred_at' => now()->toIso8601String(),
-            'request_id' => null,
-            'payload' => ['site_id' => 1],
-        ];
-
-        // Signed by, and certified for, 'test-service' — but claiming to be
-        // 'never-trusted' here.
-        $envelope['signature'] = $signer->signRaw(json_encode($envelope, JSON_UNESCAPED_SLASHES));
-        $envelope['certificate'] = $signer->certificate();
-
-        $this->assertFalse(app(MessageBus::class)->verify($envelope));
-    }
-
-    public function test_verify_passes_through_with_signing_switched_off(): void
-    {
-        config()->set('microservice.signing.enabled', false);
-
-        $this->assertTrue(app(MessageBus::class)->verify(['type' => 'whatever', 'payload' => []]));
-    }
-
     /** Publish one event and return the envelope that reached the broker. */
     private function published(string $type = 'test-service.site.updated', array $payload = ['site_id' => 1], ?callable $around = null, ?\DateTimeInterface $occurredAt = null): ?array
     {
@@ -180,38 +105,13 @@ class MessageBusTest extends TestCase
         return $captured;
     }
 
-    public function test_verify_rejects_an_event_named_after_another_service(): void
-    {
-        $envelope = $this->published('sfm.site.updated');
-
-        $this->assertFalse(app(MessageBus::class)->verify($envelope));
-    }
-
-    public function test_every_envelope_carries_a_signed_id_of_its_own(): void
+    public function test_every_envelope_carries_an_id_of_its_own(): void
     {
         $envelope = $this->published();
 
         $this->assertTrue(Str::isUuid($envelope['id']));
         $this->assertSame($envelope['id'], $envelope['_message_id']);
-
-        $bus = app(MessageBus::class);
-        unset($envelope['_message_id']);
-        $this->assertTrue($bus->verify($envelope));
-
-        $this->assertFalse($bus->verify([...$envelope, 'id' => (string) Str::uuid()]), 'Another id breaks the signature.');
-
-        unset($envelope['id']);
-        $this->assertFalse($bus->verify($envelope), 'Removing the id breaks the signature.');
-    }
-
-    public function test_an_envelope_signed_without_its_id_is_refused(): void
-    {
-        $signer = $this->app->make(Signer::class);
-        $envelope = ['type' => 'test-service.site.updated', 'service' => 'test-service', 'occurred_at' => now()->toIso8601String(), 'request_id' => null, 'payload' => ['site_id' => 1]];
-        $envelope['signature'] = $signer->signRaw(json_encode($envelope, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES));
-        $envelope['certificate'] = $signer->certificate();
-
-        $this->assertFalse(app(MessageBus::class)->verify($envelope), 'What 1.x publishes does not verify.');
+        $this->assertNotSame($envelope['id'], $this->published()['id']);
     }
 
     public function test_the_request_id_comes_from_the_context(): void
@@ -226,11 +126,6 @@ class MessageBusTest extends TestCase
         $envelope = $this->published(occurredAt: new \DateTimeImmutable('2026-11-09 14:30:05', new \DateTimeZone('Europe/Moscow')));
 
         $this->assertSame('2026-11-09T14:30:05+03:00', $envelope['occurred_at']);
-
-        $bus = app(MessageBus::class);
-        unset($envelope['_message_id']);
-        $this->assertTrue($bus->verify($envelope));
-        $this->assertFalse($bus->verify([...$envelope, 'occurred_at' => '2026-11-10T00:00:00+03:00']), 'Another time breaks the signature.');
     }
 
     public function test_without_a_given_time_the_envelope_carries_now(): void

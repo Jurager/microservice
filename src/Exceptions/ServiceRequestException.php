@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Jurager\Microservice\Exceptions;
 
+use Illuminate\Http\JsonResponse;
 use Symfony\Component\HttpKernel\Exception\HttpException;
 
 /**
@@ -18,17 +19,16 @@ class ServiceRequestException extends HttpException
 
     /**
      * @param  int  $status  The status the service answered with.
-     * @param  array<int, array<string, mixed>>|null  $errors  The JSON:API errors the service answered with.
+     * @param  array<string, mixed>  $body  The decoded answer of the service.
      */
     public function __construct(
         public readonly int $status,
-        string $message = '',
-        public readonly ?array $errors = null,
+        public readonly array $body = [],
         public readonly ?string $service = null,
     ) {
         parent::__construct(
             self::statusFor($status),
-            $message ?: ($service !== null ? "Service [$service] request failed with status $status." : "Service request failed with status $status."),
+            $service !== null ? "Service [$service] request failed with status $status." : "Service request failed with status $status.",
         );
     }
 
@@ -41,11 +41,11 @@ class ServiceRequestException extends HttpException
     }
 
     /**
-     * Whether the upstream errors are rendered to the client: only when its status is passed through.
+     * Answer the client as the service did, unless the failure is not the client's to see.
      */
-    public function rendersUpstreamErrors(): bool
+    public function render(): ?JsonResponse
     {
-        return $this->errors !== null && $this->getStatusCode() === $this->status;
+        return $this->body !== [] && $this->getStatusCode() === $this->status ? new JsonResponse($this->body, $this->status) : null;
     }
 
     /** @return array{upstream_service: string|null, upstream_status: int, http_status: int} */

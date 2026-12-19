@@ -3,7 +3,7 @@ title: Sending service requests
 weight: 20
 ---
 
-You can send a signed request using the `Microservice` facade:
+You can send a request using the `Microservice` facade:
 
 ```php
 use Jurager\Microservice\Facades\Microservice;
@@ -15,7 +15,7 @@ $response = Microservice::service('catalog')
     ->send();
 ```
 
-The client resolves the service URL and adds signing headers automatically. A request is sent when you call `send()`, `collect()`, or `item()`.
+The client builds the service URL from [its configuration](installation.md#service-urls). A request is sent when you call `send()`, `models()`, `model()`, or `paginate()`.
 
 ## Sending requests
 
@@ -27,7 +27,7 @@ $response = Microservice::service('orders')
     ->send();
 ```
 
-Writes receive an `X-Request-Id`, retained across retries for [idempotency](security.md#idempotency).
+Writes receive an `X-Request-Id` for [idempotency](security.md#idempotency).
 
 ### Query parameters and headers
 
@@ -65,7 +65,7 @@ $response = Microservice::service('catalog')->post('/v1/products/42/images')
     ->send();
 ```
 
-Multipart replaces the JSON body. Its body is excluded from the request signature.
+Multipart replaces the JSON body.
 
 ## Working with responses
 
@@ -77,15 +77,13 @@ $response->json('data.id');
 $response->successful();
 ```
 
-See [reading responses](responses.md) for forwarding responses and using typed documents.
-
-## JSON:API responses
+To read the records of the response as Eloquent models, use `models()`, `model()`, or `paginate()`:
 
 ```php
-$products = Microservice::service('catalog')->get('/v1/products')->collect(ProductItem::class);
+$products = Microservice::service('catalog')->get('/v1/products')->models();
 ```
 
-See [reading JSON:API documents](responses.md#reading-jsonapi-documents) to define `ProductItem` and work with included resources.
+See [reading responses](responses.md) for models, pages, and forwarding responses.
 
 ## Parallel requests
 
@@ -95,11 +93,9 @@ Use `Microservice::parallel()` to send requests concurrently. See [fetching in b
 
 Use `chunk()` for batches of values or `missing()` to check existence. See [bulk lookups](batching.md#fetching-in-bulk).
 
-## Retries
+## Repeating a write
 
-[Enable retries](resilience.md#retries) for temporary connection and server failures. Mark a write `idempotent()` only when the receiving service deduplicates it.
-
-A write gets a random `X-Request-Id`, so only its own retries are deduplicated. Pass a key to give an operation the same ID whenever it is sent — the receiving service then answers a later repeat, such as a checkout submitted again after a timeout, with the first response:
+The client sends every request once. Mark a write `idempotent()` when the receiving service deduplicates it, as the [idempotency middleware](security.md#idempotency) does. Pass a key to give an operation the same `X-Request-Id` whenever it is sent — the receiving service then answers a later repeat, such as a checkout submitted again after a timeout, with the first response:
 
 ```php
 Microservice::service('orders')
@@ -112,17 +108,13 @@ Microservice::service('orders')
 
 A process keeps its connections open for up to 30 seconds and reuses them, so the new pods of a service soon get their share of requests. This covers reads and writes marked `idempotent()`. Any other write opens a connection of its own: cURL repeats a request by itself when the connection it reused breaks.
 
-## Circuit breaker
-
-[Enable a circuit breaker](resilience.md#circuit-breaker) to stop calls to a failing service. Use `withoutCircuitBreaker()` to bypass it for one request.
-
 ## Distributed tracing
 
 The client propagates W3C trace headers. Set `SERVICE_TRACING_ENABLED=false` to disable this. Register [LogContext](installation.md#middleware) to include request and trace IDs in logs, queued jobs, and events.
 
 ## Error handling
 
-Non-2xx responses throw `ServiceRequestException`. Transport failures and open circuits throw `ServiceUnavailableException`.
+Non-2xx responses throw `ServiceRequestException`. Transport failures throw `ServiceUnavailableException`.
 
 Use `withoutThrowing()` to inspect an HTTP error response yourself:
 
@@ -137,9 +129,48 @@ if ($response->status() === 404) {
 }
 ```
 
-`ServiceRequestException` exposes `status`, `errors`, and `service`. Use `withoutErrors()` to omit upstream errors from the exception.
+`ServiceRequestException` exposes `status`, `service`, and `body` — the decoded answer of the service:
 
-When rendered to your client, upstream `4xx` responses retain their status and errors, except `401` and `407`. Those statuses and `5xx` responses become `502` with upstream details hidden. Transport failures also render as `502`.
+```php
+use Jurager\Microservice\Exceptions\ServiceRequestException;
+
+try {
+    $order = Microservice::service('orders')->post('/v1/orders', $data)->model();
+} catch (ServiceRequestException $e) {
+    if (isset($e->body['errors']['coupon_code'])) {
+        // The coupon was refused.
+    }
+
+    throw $e;
+}
+```
+
+When you let the exception through, your client gets the same status and body for a `4xx` answer, except `401` and `407`. Those statuses and `5xx` answers become `502` with the answer of the service hidden. Transport failures also become `502`.
+
+Laravel does not log HTTP exceptions, so neither failure gets into the log by default. Log server failures, and leave out refusals, in `bootstrap/app.php`:
+
+```php
+use Symfony\Component\HttpKernel\Exception\HttpException;
+
+->withExceptions(function (Exceptions $exceptions): void {
+    $exceptions->stopIgnoring(HttpException::class);
+    $exceptions->dontReportWhen(fn (Throwable $e): bool => $e instanceof HttpException && $e->getStatusCode() < 500);
+})
+```
+
+The log context then names the service and its status: `upstream_service`, `upstream_status`.
+
+### Error format
+
+Laravel renders the exceptions of your application, the package does not change their format. An API has no pages to show, so let Laravel answer every request with JSON in `bootstrap/app.php`:
+
+```php
+->withExceptions(function (Exceptions $exceptions): void {
+    $exceptions->shouldRenderJsonWhen(fn (): bool => true);
+})
+```
+
+To answer your clients in another format, change the finished response with `$exceptions->respond()`. It sees your own errors and the answers of other services alike. The [gateway](gateway.md) passes `4xx` answers of a service through as they are, so add a middleware to its routes for them.
 
 ## Testing
 

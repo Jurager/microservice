@@ -5,25 +5,26 @@ declare(strict_types=1);
 namespace Jurager\Microservice\Client;
 
 /**
- * Cache safe responses for the current request or job.
+ * Cache responses by service for the current request or job.
  */
 class ResponseMemo
 {
-    /** @var array<string, ServiceResponse> */
+    /** @var array<string, array<string, ServiceResponse>> */
     private array $responses = [];
-
-    /** @var array<string, array<string, true>> Memo keys by the service that answered them. */
-    private array $byService = [];
 
     public function get(PendingServiceRequest $request): ?ServiceResponse
     {
         $key = $this->key($request);
 
-        return $key !== null ? ($this->responses[$key] ?? null) : null;
+        if ($key === null) {
+            return null;
+        }
+
+        return $this->responses[$request->getService()][$key] ?? null;
     }
 
     /**
-     * Remember successful reads and invalidate service responses after successful writes.
+     * Cache successful reads and invalidate a service's cached responses after a write.
      */
     public function remember(PendingServiceRequest $request, ServiceResponse $response): void
     {
@@ -39,44 +40,38 @@ class ResponseMemo
             return;
         }
 
-        if (($key = $this->key($request)) !== null) {
-            $this->responses[$key] = $response;
-            $this->byService[$service][$key] = true;
+        $key = $this->key($request);
+
+        if ($key !== null) {
+            $this->responses[$service][$key] = $response;
         }
     }
 
-    /**
-     * Drop the responses of one service, or of every service.
-     */
     public function forget(?string $service = null): void
     {
         if ($service === null) {
-            $this->responses = $this->byService = [];
+            $this->responses = [];
 
             return;
         }
 
-        foreach (array_keys($this->byService[$service] ?? []) as $key) {
-            unset($this->responses[$key]);
-        }
-
-        unset($this->byService[$service]);
+        unset($this->responses[$service]);
     }
 
     /**
-     * Key a request is memoized under, or null when it must not be.
+     * Build a key within a service, or return null if the response cannot be reused.
      */
     private function key(PendingServiceRequest $request): ?string
     {
-        if (! $request->shouldMemoize() || $request->getMultipart() !== null) {
+        if (! $request->shouldMemoize()) {
             return null;
         }
 
+        // Header order and the casing of header names do not affect the key.
         $headers = array_change_key_case($request->getHeaders());
         ksort($headers);
 
         return md5(implode('|', [
-            $request->getService(),
             $request->getMethod(),
             $request->target(),
             json_encode($headers),

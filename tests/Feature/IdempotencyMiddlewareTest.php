@@ -6,8 +6,6 @@ namespace Jurager\Microservice\Tests\Feature;
 
 use Illuminate\Contracts\Cache\Repository as Cache;
 use Illuminate\Http\Request;
-use Illuminate\Support\Facades\Event;
-use Jurager\Microservice\Events\IdempotentRequestDetected;
 use Jurager\Microservice\Http\Middleware\Idempotency;
 use Jurager\Microservice\Tests\TestCase;
 use ReflectionMethod;
@@ -109,8 +107,6 @@ class IdempotencyMiddlewareTest extends TestCase
 
     public function test_replays_the_stored_response_for_a_repeated_id(): void
     {
-        Event::fake([IdempotentRequestDetected::class]);
-
         $this->postJson('/test/idempotent', [], ['X-Request-Id' => $this->id(2)])->assertStatus(201)->assertJson(['run' => 1]);
 
         $this->postJson('/test/idempotent', [], ['X-Request-Id' => $this->id(2)])
@@ -120,7 +116,6 @@ class IdempotencyMiddlewareTest extends TestCase
             ->assertHeader('X-Custom', 'custom-value');
 
         $this->assertSame(1, self::$runs['created']);
-        Event::assertDispatched(IdempotentRequestDetected::class, fn (IdempotentRequestDetected $e) => $e->requestId === $this->id(2) && $e->cachedStatusCode === 201);
     }
 
     public function test_an_id_marked_for_tracing_by_envoy_is_the_same_request(): void
@@ -198,7 +193,7 @@ class IdempotencyMiddlewareTest extends TestCase
 
             $this->postJson('/test/idempotent', [], ['X-Request-Id' => $this->id(10 + $n)])
                 ->assertStatus(500)
-                ->assertJson(['errors' => [['detail' => 'Invalid cache state.']]]);
+                ->assertJson(['message' => 'Invalid cache state.']);
         }
     }
 
@@ -206,6 +201,6 @@ class IdempotencyMiddlewareTest extends TestCase
     {
         $this->postJson('/test/idempotent', [], ['X-Request-Id' => 'not-a-uuid'])
             ->assertStatus(400)
-            ->assertJson(['errors' => [['detail' => 'X-Request-Id must be a valid UUID. Received: not-a-uuid']]]);
+            ->assertJson(['message' => 'X-Request-Id must be a valid UUID. Received: not-a-uuid']);
     }
 }

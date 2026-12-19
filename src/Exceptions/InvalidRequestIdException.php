@@ -8,8 +8,8 @@ use Symfony\Component\HttpKernel\Exception\HttpException;
 
 class InvalidRequestIdException extends HttpException
 {
-    public function __construct(string $message = 'X-Request-Id must be a valid UUID v4.')
+    public function __construct(string $requestId)
     {
-        parent::__construct(400, $message);
+        parent::__construct(400, "X-Request-Id must be a valid UUID. Received: $requestId");
     }
 }

@@ -23,7 +23,7 @@ class ServiceConnectionsTest extends TestCase
 
         $this->server = proc_open([PHP_BINARY, __DIR__.'/../Fakes/keep-alive-server.php'], [1 => ['pipe', 'w']], $this->pipes);
 
-        config(['microservice.discovery.pattern' => 'http://'.trim((string) fgets($this->pipes[1]))]);
+        config(['microservice.url' => 'http://'.trim((string) fgets($this->pipes[1]))]);
     }
 
     protected function tearDown(): void

@@ -15,14 +15,11 @@ use Illuminate\Http\Client\ConnectionException;
 use Illuminate\Http\Client\Factory as Http;
 use Illuminate\Http\Client\PendingRequest;
 use Illuminate\Http\Client\Pool;
-use Illuminate\Http\Client\Request as SentRequest;
 use Illuminate\Http\Client\Response;
 use Illuminate\Http\Request;
-use Illuminate\Support\InteractsWithTime;
-use Illuminate\Support\Str;
 use Jurager\Microservice\Exceptions\SelfRequestException;
 use Jurager\Microservice\Exceptions\ServiceUnavailableException;
-use Jurager\Microservice\Signing\Signer;
+use Jurager\Microservice\Http\BridgeResponse;
 use Jurager\Microservice\Tracing\RequestTiming;
 use Jurager\Microservice\Tracing\TraceContext;
 use Psr\Http\Message\RequestInterface;
@@ -30,12 +27,10 @@ use Psr\Http\Message\ResponseInterface;
 use Throwable;
 
 /**
- * Send signed requests through Laravel's HTTP client.
+ * Send requests to other services through Laravel's HTTP client.
  */
 class ServiceClient
 {
-    use InteractsWithTime;
-
     /**
      * Request attribute naming the service a request was sent to.
      */
@@ -49,20 +44,24 @@ class ServiceClient
     private static mixed $handler = null;
 
     /**
-     * @param  string  $name  This service's name, sent with every request.
+     * @param  string  $name  This service's name: it sends no requests to itself.
+     * @param  string  $url  URL of a service, with a `{service}` placeholder for its name.
+     * @param  array<string, string|null>  $peers  URLs of services that do not follow the pattern, by name.
+     * @param  int  $timeout  Most seconds a request may take, unless it sets its own limit.
      * @param  int  $connectTimeout  Most seconds to wait for a TCP connection.
      * @param  bool  $tracing  Propagate W3C trace context and collect Server-Timing durations.
+     * @param  bool  $bridge  Take responses in frames of the bridge extension.
      */
     public function __construct(
         protected readonly Http $http,
-        protected readonly Signer $signer,
-        protected readonly ServiceDiscovery $discovery,
-        protected readonly CircuitBreaker $breaker,
-        protected readonly RetryPolicy $retries,
         protected readonly Container $container,
         #[Config('microservice.name', 'app')] protected readonly string $name = 'app',
+        #[Config('microservice.url', 'http://{service}')] protected readonly string $url = 'http://{service}',
+        #[Config('microservice.peers', [])] protected array $peers = [],
+        #[Config('microservice.timeout', 30)] protected readonly int $timeout = 30,
         #[Config('microservice.connect_timeout', 5)] protected readonly int $connectTimeout = 5,
         #[Config('microservice.tracing.enabled', true)] protected readonly bool $tracing = true,
+        #[Config('microservice.bridge', false)] protected readonly bool $bridge = false,
     ) {
     }
 
@@ -86,22 +85,14 @@ class ServiceClient
             return $memoized;
         }
 
-        $service = $request->getService();
-
-        $this->guard($request, fn () => $this->breaker->ensureClosed($service));
-
-        $endpoint = $this->discovery->resolve($service);
-
         try {
-            $response = $this->configure($this->http->createPendingRequest(), $request, $endpoint)
-                ->send($request->getMethod(), $this->url($endpoint, $request), $this->options($request));
+            $response = $this->configure($this->http->createPendingRequest(), $request)
+                ->send($request->getMethod(), $this->url($request), $this->options($request));
         } catch (ConnectionException|TransferException $e) {
-            $this->guard($request, fn () => $this->breaker->recordFailure($service));
-
-            throw new ServiceUnavailableException($service, previous: $e);
+            throw new ServiceUnavailableException($request->getService(), previous: $e);
         }
 
-        return $this->settled($request, ServiceResponse::from($response));
+        return $this->answered($request, $response);
     }
 
     /**
@@ -128,32 +119,28 @@ class ServiceClient
                 continue;
             }
 
-            $this->guard($request, fn () => $this->breaker->ensureClosed($request->getService()));
-
-            $pending[$key] = $this->discovery->resolve($request->getService());
+            $pending[$key] = $request;
         }
 
-        $results = $pending === [] ? [] : $this->http->pool(function (Pool $pool) use ($requests, $pending): void {
-            foreach ($pending as $key => $endpoint) {
-                $this->configure($pool->as((string) $key), $requests[$key], $endpoint)
-                    ->send($requests[$key]->getMethod(), $this->url($endpoint, $requests[$key]), $this->options($requests[$key]));
+        $results = $pending === [] ? [] : $this->http->pool(function (Pool $pool) use ($pending): void {
+            foreach ($pending as $key => $request) {
+                $this->configure($pool->as((string) $key), $request)
+                    ->send($request->getMethod(), $this->url($request), $this->options($request));
             }
         }, max(0, $concurrency));
 
         $failure = null;
 
-        foreach (array_keys($pending) as $key) {
-            $request = $requests[$key];
+        foreach ($pending as $key => $request) {
             $result = $results[$key] ?? null;
 
             if (! $result instanceof Response) {
-                $this->guard($request, fn () => $this->breaker->recordFailure($request->getService()));
                 $failure ??= new ServiceUnavailableException($request->getService(), previous: $result instanceof Throwable ? $result : null);
 
                 continue;
             }
 
-            $responses[$key] = $this->settled($request, ServiceResponse::from($result));
+            $responses[$key] = $this->answered($request, $result);
         }
 
         if ($failure !== null) {
@@ -172,6 +159,14 @@ class ServiceClient
         $this->memo()->forget($service);
     }
 
+    /**
+     * Reach a service at its own URL from now on, such as a faked service in tests.
+     */
+    public function usePeer(string $service, string $url): void
+    {
+        $this->peers[$service] = $url;
+    }
+
     protected function memo(): ResponseMemo
     {
         return $this->container->make(ResponseMemo::class);
@@ -185,30 +180,19 @@ class ServiceClient
     }
 
     /**
-     * Set up Laravel's request for a service request: the connection, timeouts, headers, signing, retries and the body.
+     * Set up Laravel's request for a service request: the connection, timeouts, headers and the body.
      */
-    protected function configure(PendingRequest $http, PendingServiceRequest $request, ServiceEndpoint $endpoint): PendingRequest
+    protected function configure(PendingRequest $http, PendingServiceRequest $request): PendingRequest
     {
         $http->setHandler(self::$handler ??= Utils::chooseHandler())
             ->withOptions(['curl' => [
                 CURLOPT_MAXLIFETIME_CONN => 30,
                 CURLOPT_FRESH_CONNECT => ! $request->isRepeatable(),
             ]])
-            ->timeout($request->getTimeout() ?? $endpoint->timeout)
+            ->timeout($request->getTimeout() ?? $this->timeout)
             ->connectTimeout($this->connectTimeout)
             ->withHeaders($this->headers($request))
-            ->withAttributes([self::SERVICE_ATTRIBUTE => $request->getService()])
-            // Signed before every attempt, so a retry carries a timestamp of its own.
-            ->beforeSending(fn (SentRequest $sending): RequestInterface => $this->sign($sending->toPsrRequest(), $request));
-
-        if ($this->retries->enabled()) {
-            $http->retry(
-                $this->retries->attempts(),
-                fn (int $attempt): int => $this->retries->delayFor($attempt),
-                fn (Throwable $failure): bool => $this->retries->shouldRetry($failure, $request->isRepeatable()),
-                throw: false,
-            );
-        }
+            ->withAttributes([self::SERVICE_ATTRIBUTE => $request->getService()]);
 
         if (($timing = $this->timing()) !== null) {
             $http->withMiddleware($this->measure($request->getService(), $timing));
@@ -229,62 +213,33 @@ class ServiceClient
         return $request->getMultipart() !== null ? ['multipart' => $request->getMultipart()] : [];
     }
 
-    protected function url(ServiceEndpoint $endpoint, PendingServiceRequest $request): string
+    protected function url(PendingServiceRequest $request): string
     {
-        return rtrim($endpoint->baseUrl, '/').'/'.ltrim($request->target(), '/');
+        $service = $request->getService();
+        $url = ($this->peers[$service] ?? null) ?: str_replace('{service}', $service, $this->url);
+
+        return rtrim($url, '/').'/'.ltrim($request->target(), '/');
     }
 
     /** @return array<string, string> */
     protected function headers(PendingServiceRequest $request): array
     {
-        $headers = ['Accept' => 'application/json', ...$request->getHeaders()];
+        $accept = $this->bridge ? 'application/json, '.BridgeResponse::FRAME : 'application/json';
+        $headers = ['Accept' => $accept, ...$request->getHeaders()];
 
         return $this->tracing ? [...TraceContext::headers($this->incoming()), ...$headers] : $headers;
     }
 
     /**
-     * Add the identity headers. Set last, so a request can never claim to come from another service.
+     * Read the response of an answered request and memoize it.
      */
-    protected function sign(RequestInterface $psr, PendingServiceRequest $request): RequestInterface
+    private function answered(PendingServiceRequest $request, Response $answer): ServiceResponse
     {
-        $timestamp = (string) $this->currentTime();
-        $body = $request->getMultipart() !== null ? '' : ($request->getBody() ?? '');
-        $requestId = $psr->getHeaderLine('X-Request-Id');
+        $response = ServiceResponse::from($answer, $request->getService());
 
-        if ($requestId === '') {
-            $requestId = (string) Str::uuid();
-        }
-
-        $psr = $psr
-            ->withHeader('X-Request-Id', $requestId)
-            ->withHeader('X-Service-Name', $this->name)
-            ->withHeader('X-Timestamp', $timestamp)
-            ->withHeader('X-Signature', $this->signer->sign($request->getMethod(), $request->target(), $timestamp, $body, $requestId));
-
-        $certificate = $this->signer->certificate();
-
-        return $certificate !== null ? $psr->withHeader('X-Service-Cert', $certificate) : $psr->withoutHeader('X-Service-Cert');
-    }
-
-    /**
-     * Record the outcome of an answered request and memoize its response.
-     */
-    private function settled(PendingServiceRequest $request, ServiceResponse $response): ServiceResponse
-    {
-        $this->guard($request, fn () => $this->breaker->recordSuccess($request->getService()));
         $this->memo()->remember($request, $response);
 
         return $response;
-    }
-
-    /**
-     * Run a circuit breaker step unless the request opted out of it.
-     */
-    private function guard(PendingServiceRequest $request, Closure $step): void
-    {
-        if (! $request->bypassesCircuitBreaker()) {
-            $step();
-        }
     }
 
     /**

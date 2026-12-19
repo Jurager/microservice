@@ -9,13 +9,10 @@ use Illuminate\Console\Attributes\Signature;
 use Illuminate\Console\Command;
 use Illuminate\Contracts\Console\Isolatable;
 use Jurager\Microservice\Client\ServiceClient;
-use Jurager\Microservice\Client\ServiceDiscovery;
-use Jurager\Microservice\Events\ManifestReceived;
 use Jurager\Microservice\Exceptions\ServiceRequestException;
 use Jurager\Microservice\Exceptions\ServiceUnavailableException;
 use Jurager\Microservice\Gateway\Gateway;
 use Jurager\Microservice\Manifest\ManifestRepository;
-use Jurager\Microservice\Manifest\ManifestRoute;
 use Throwable;
 
 #[Signature('microservice:sync {services?* : Service names to sync (defaults to all configured)}')]
@@ -39,9 +36,22 @@ class SyncCommand extends Command implements Isolatable
         return gethostname().':'.implode(',', $services);
     }
 
-    public function handle(ServiceClient $client, ManifestRepository $registry, ServiceDiscovery $discovery, Gateway $gateway): void
+    /**
+     * The services to sync: those named in the configuration and the peers.
+     *
+     * @return list<string>
+     */
+    public static function services(): array
     {
-        $services = $this->input('services', []) ?: $discovery->services();
+        return array_values(array_unique([
+            ...(array) config('microservice.manifest.services', []),
+            ...array_keys(array_filter((array) config('microservice.peers', []))),
+        ]));
+    }
+
+    public function handle(ServiceClient $client, ManifestRepository $registry, Gateway $gateway): void
+    {
+        $services = $this->input('services', []) ?: self::services();
 
         if (empty($services)) {
             $this->components->warn('No services configured. Set manifest.services or peers in config.');
@@ -60,10 +70,8 @@ class SyncCommand extends Command implements Isolatable
                 continue;
             }
 
-            // Any change counts — a new base URL or timeout with the same routes as well.
             if (self::content($registry->get($service)) !== self::content($manifest)) {
                 $registry->store($manifest);
-                ManifestReceived::dispatch($service, $manifest, count($manifest['routes']));
             } else {
                 $registry->touch($service);
             }
@@ -135,7 +143,7 @@ class SyncCommand extends Command implements Isolatable
 
         if (! empty($manifest['routes'])) {
             $this->table(['Method', 'URI', 'Name'], array_map(static fn (array $route) => [
-                implode('|', ManifestRoute::methods($route)) ?: '?',
+                implode('|', $route['methods'] ?? ['?']),
                 $route['uri'] ?? '?',
                 $route['name'] ?? '-',
             ], $manifest['routes']));

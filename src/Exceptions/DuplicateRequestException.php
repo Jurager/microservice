@@ -8,8 +8,8 @@ use Symfony\Component\HttpKernel\Exception\HttpException;
 
 class DuplicateRequestException extends HttpException
 {
-    public function __construct(string $message = 'Request is already being processed.')
+    public function __construct()
     {
-        parent::__construct(409, $message);
+        parent::__construct(409, 'Request is already being processed.');
     }
 }

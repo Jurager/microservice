@@ -4,13 +4,11 @@ declare(strict_types=1);
 
 namespace Jurager\Microservice\Client;
 
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Support\Str;
 use JsonException;
 use Jurager\Microservice\Exceptions\ServiceRequestException;
 use Jurager\Microservice\Exceptions\ServiceUnavailableException;
-use Jurager\Microservice\JsonApi\CollectionDocument;
-use Jurager\Microservice\JsonApi\Item;
-use Jurager\Microservice\JsonApi\ItemDocument;
 use Jurager\Microservice\Tracing\RequestId;
 use LogicException;
 
@@ -20,7 +18,7 @@ use LogicException;
 class PendingServiceRequest
 {
     /**
-     * Methods that change nothing on the peer.
+     * HTTP methods treated as safe to retry.
      */
     private const array SAFE_METHODS = ['GET', 'HEAD', 'OPTIONS'];
 
@@ -35,12 +33,12 @@ class PendingServiceRequest
     protected array $query = [];
 
     /**
-     * JSON body, as an array still open to mergeJson().
+     * Keep JSON as an array until serialization so callers can merge fields.
      */
     protected ?array $json = null;
 
     /**
-     * Body sent as given, with its content type — what withBody() sets.
+     * Raw body supplied by withBody().
      */
     protected ?string $content = null;
 
@@ -50,37 +48,27 @@ class PendingServiceRequest
     protected ?array $multipart = null;
 
     /**
-     * Seconds the request may take; the endpoint's default when null.
+     * A null timeout uses the configured default.
      */
     protected ?int $timeout = null;
-
-    /**
-     * Include the upstream error objects in the exception thrown by send().
-     */
-    protected bool $exposeErrors = true;
 
     /**
      * Throw ServiceRequestException for a response that is not 2xx.
      */
     protected bool $throwOnFailure = true;
 
-    protected bool $bypassCircuitBreaker = false;
-
     /**
-     * The peer deduplicates this write by its X-Request-Id, so it may be retried.
+     * The receiving service can safely deduplicate this write.
      */
     protected bool $idempotent = false;
 
     /**
-     * Answer collect() and item() with an empty document instead of sending.
+     * Skip the network call when retrieving models or a page.
      */
     protected bool $skipped = false;
 
     /** @var list<callable(array): array> Applied to the query before sending. */
     protected array $queryCallbacks = [];
-
-    /** @var list<callable(array): array> Applied to the decoded body before a document is built from it. */
-    protected array $bodyCallbacks = [];
 
     public function __construct(
         protected readonly ServiceClient $client,
@@ -114,7 +102,8 @@ class PendingServiceRequest
     }
 
     /**
-     * Set the method, the path and, optionally, the JSON body. A write gets an X-Request-Id of its own.
+     * Set the request method, path and optional JSON body.
+     * Preserve an existing request ID for writes and remove it for safe methods.
      */
     public function withMethod(string $method, string $path, ?array $json = null): static
     {
@@ -165,10 +154,12 @@ class PendingServiceRequest
     {
         foreach (self::withoutNulls($query) as $key => $value) {
             $existing = $this->query[$key] ?? null;
+
+            // Move updated keys to the end of the query string.
             unset($this->query[$key]);
 
             $this->query[$key] = match (true) {
-                is_string($value) && is_string($existing) => implode(',', array_unique(array_filter([...explode(',', $existing), ...explode(',', $value)]))),
+                is_string($value) && is_string($existing) => self::mergeCsv($existing, $value),
                 is_array($value) && is_array($existing) => self::mergeArrays($existing, $value),
                 default => $value,
             };
@@ -177,20 +168,33 @@ class PendingServiceRequest
         return $this;
     }
 
-    /**
-     * Merge arrays recursively with the merged keys last; a list on either side is replaced.
-     */
-    private static function mergeArrays(array $existing, array $merged): array
+    private static function mergeCsv(string $existing, string $incoming): string
     {
-        if (array_is_list($existing) || array_is_list($merged)) {
-            return $merged;
+        $values = [...explode(',', $existing), ...explode(',', $incoming)];
+
+        // Preserve the original filtering of empty strings and "0".
+        $values = array_filter($values);
+
+        return implode(',', array_unique($values));
+    }
+
+    /**
+     * Merge nested maps and move updated keys to the end.
+     * If either array is a list, use the incoming array as a whole.
+     */
+    private static function mergeArrays(array $existing, array $incoming): array
+    {
+        if (array_is_list($existing) || array_is_list($incoming)) {
+            return $incoming;
         }
 
-        foreach ($merged as $key => $value) {
+        foreach ($incoming as $key => $value) {
             $current = $existing[$key] ?? null;
             unset($existing[$key]);
 
-            $existing[$key] = is_array($value) && is_array($current) ? self::mergeArrays($current, $value) : $value;
+            $existing[$key] = is_array($current) && is_array($value)
+                ? self::mergeArrays($current, $value)
+                : $value;
         }
 
         return $existing;
@@ -212,11 +216,14 @@ class PendingServiceRequest
      */
     public function mergeJson(array $fields): static
     {
-        return $this->withJson([...$this->json ?? [], ...self::withoutNulls($fields)]);
+        return $this->withJson([
+            ...($this->json ?? []),
+            ...self::withoutNulls($fields),
+        ]);
     }
 
     /**
-     * Send a body exactly as given — what the gateway forwards.
+     * Forward the raw body without encoding it again.
      */
     public function withBody(string $content, string $contentType = 'application/json'): static
     {
@@ -227,7 +234,7 @@ class PendingServiceRequest
         return $this;
     }
 
-    /** @param  list<array<string, mixed>>  $multipart  Guzzle-style parts: name, contents and, for a file, filename. */
+    /** @param  list<array<string, mixed>>  $multipart  Guzzle multipart form data. */
     public function withMultipart(array $multipart): static
     {
         $this->multipart = $multipart;
@@ -243,17 +250,7 @@ class PendingServiceRequest
     }
 
     /**
-     * Leave the upstream error objects out of the exception send() throws.
-     */
-    public function withoutErrors(): static
-    {
-        $this->exposeErrors = false;
-
-        return $this;
-    }
-
-    /**
-     * Return a response that is not 2xx instead of throwing.
+     * Return non-2xx responses from send() without throwing.
      */
     public function withoutThrowing(): static
     {
@@ -263,17 +260,8 @@ class PendingServiceRequest
     }
 
     /**
-     * Send even while the circuit breaker of the service is open.
-     */
-    public function withoutCircuitBreaker(): static
-    {
-        $this->bypassCircuitBreaker = true;
-
-        return $this;
-    }
-
-    /**
-     * The peer deduplicates this write by its X-Request-Id, so a failed attempt may be repeated, a key gives every send of the operation the same ID.
+     * Allow retries when the service deduplicates writes by X-Request-Id.
+     * Supply a key to reuse the same ID across requests for this operation.
      */
     public function idempotent(?string $key = null): static
     {
@@ -287,7 +275,7 @@ class PendingServiceRequest
     }
 
     /**
-     * When true, collect() and item() return an empty document without sending the request.
+     * Once skipped, model helpers return empty results and send() throws.
      */
     public function skipIf(bool $condition): static
     {
@@ -297,25 +285,13 @@ class PendingServiceRequest
     }
 
     /**
-     * Change the query string before the request is sent — shareable as an invokable object.
+     * Register a query transformation to apply whenever the query is read.
      *
      * @param  callable(array): array  $callback
      */
     public function mapQuery(callable $callback): static
     {
         $this->queryCallbacks[] = $callback;
-
-        return $this;
-    }
-
-    /**
-     * Change the decoded body before collect() or item() builds the document from it.
-     *
-     * @param  callable(array): array  $callback
-     */
-    public function mapBody(callable $callback): static
-    {
-        $this->bodyCallbacks[] = $callback;
 
         return $this;
     }
@@ -329,7 +305,10 @@ class PendingServiceRequest
     public function send(): ServiceResponse
     {
         if ($this->skipped) {
-            throw new LogicException('A request skipped with skipIf() has no response; use collect() or item() to receive an empty document.');
+            throw new LogicException(
+                'A request skipped with skipIf() has no response; '
+                .'use models(), model() or paginate() to receive nothing.'
+            );
         }
 
         $response = $this->client->send($this);
@@ -342,57 +321,72 @@ class PendingServiceRequest
     }
 
     /**
-     * Send the request and read the response as a JSON:API collection document.
+     * Retrieve the response records as remote models.
      *
-     * @template T of Item
-     *
-     * @param  class-string<T>  $itemClass
-     * @return CollectionDocument<T>
+     * @return Collection<int, RemoteModel>
      */
-    public function collect(string $itemClass = Item::class): CollectionDocument
+    public function models(): Collection
     {
-        return $this->skipped
-            ? CollectionDocument::empty($itemClass)
-            : new CollectionDocument($this->mappedBody(), $itemClass);
+        return $this->skipped ? new Collection() : $this->send()->models();
     }
 
     /**
-     * Send the request and read the response as a JSON:API single-resource document.
-     *
-     * @template T of Item
-     *
-     * @param  class-string<T>  $itemClass
-     * @return ItemDocument<T>
+     * Return the first matching model, if any.
      */
-    public function item(string $itemClass = Item::class): ItemDocument
+    public function model(): ?RemoteModel
     {
-        return $this->skipped
-            ? ItemDocument::empty($itemClass)
-            : new ItemDocument($this->mappedBody(), $itemClass);
+        return $this->models()->first();
     }
 
     /**
-     * Fetch a resource by an arbitrary set of values, in chunks sent concurrently.
+     * Fetch a page of models. Explicit page parameters override the default size.
+     */
+    public function paginate(int $perPage = 15): RemotePaginator
+    {
+        $page = ['size' => $perPage, ...($this->query['page'] ?? [])];
+        $this->query['page'] = $page;
+
+        $response = $this->skipped ? null : $this->send();
+        $models = $response?->models() ?? new Collection();
+        $meta = (array) $response?->json('meta');
+
+        $total = (int) ($meta['total'] ?? $models->count());
+        $size = max(1, (int) $page['size']);
+        $number = max(1, (int) ($page['number'] ?? 1));
+
+        unset($meta['total']);
+
+        return new RemotePaginator($models, $total, $size, $number, $meta);
+    }
+
+    /**
+     * Fetch records by an arbitrary set of values, in chunks sent concurrently.
      *
      * @param  array<int, mixed>  $values
      * @param  callable(static, array<int, mixed>): static  $callback  Configures one chunk's request from a copy of this one.
-     * @return array<int, array<string, mixed>> The `data` entries of every chunk's response.
+     * @return Collection<int, RemoteModel>
      *
      * @throws ServiceUnavailableException
      * @throws ServiceRequestException when any chunk's response is not 2xx
      */
-    public function chunk(array $values, callable $callback, int $chunkSize = 100, int $concurrency = 5): array
-    {
+    public function chunk(
+        array $values,
+        callable $callback,
+        int $chunkSize = 100,
+        int $concurrency = 5,
+    ): Collection {
         if ($values === []) {
-            return [];
+            return new Collection();
         }
 
         $requests = [];
 
-        foreach (array_chunk(array_values($values), max(1, $chunkSize)) as $chunk) {
+        $chunks = array_chunk(array_values($values), max(1, $chunkSize));
+
+        foreach ($chunks as $chunk) {
             $request = clone $this;
 
-            // Every chunk is a write of its own — sharing an id would replay the first chunk's response.
+            // Give each write a distinct ID to prevent replaying another chunk’s response.
             if (! $request->isSafe()) {
                 $request->headers['X-Request-Id'] = (string) Str::uuid();
             }
@@ -400,28 +394,28 @@ class PendingServiceRequest
             $requests[] = $callback($request, $chunk);
         }
 
-        $results = [];
+        $models = new Collection();
 
         foreach ($this->client->parallel($requests, $concurrency) as $key => $response) {
             if (! $response->successful()) {
                 throw $requests[$key]->failure($response);
             }
 
-            array_push($results, ...($response->json('data') ?? []));
+            $models = $models->concat($response->models());
         }
 
-        return $results;
+        return $models;
     }
 
     /**
-     * Get values that return 404 from the paths built by the callback.
+     * Return the input values whose lookup returned HTTP 404.
      *
      * @param  array<int|string, mixed>  $values
-     * @param  callable(mixed): string  $path  Builds the path checking one value.
-     * @return list<mixed> The values answered with 404.
+     * @param  callable(mixed): string  $path  Build the lookup path for a value.
+     * @return list<mixed>
      *
      * @throws ServiceUnavailableException
-     * @throws ServiceRequestException when a check fails for any reason other than 404 — existence is then unknown
+     * @throws ServiceRequestException for non-2xx responses other than 404
      */
     public function missing(array $values, callable $path): array
     {
@@ -429,13 +423,20 @@ class PendingServiceRequest
             return [];
         }
 
-        $requests = array_map(fn (mixed $value): static => (clone $this)->get($path($value)), $values);
+        $requests = array_map(
+            fn (mixed $value): static => (clone $this)->get($path($value)),
+            $values,
+        );
+
         $missing = [];
 
         foreach ($this->client->parallel($requests) as $key => $response) {
             if ($response->status() === 404) {
                 $missing[] = $values[$key];
-            } elseif (! $response->successful()) {
+                continue;
+            }
+
+            if (! $response->successful()) {
                 throw $requests[$key]->failure($response);
             }
         }
@@ -485,11 +486,17 @@ class PendingServiceRequest
      */
     public function getQuery(): array
     {
-        return array_reduce($this->queryCallbacks, static fn (array $query, callable $callback): array => $callback($query), $this->query);
+        $query = $this->query;
+
+        foreach ($this->queryCallbacks as $callback) {
+            $query = $callback($query);
+        }
+
+        return $query;
     }
 
     /**
-     * The query string exactly as it is sent and signed.
+     * The query string exactly as it is sent.
      */
     public function getQueryString(): string
     {
@@ -512,15 +519,20 @@ class PendingServiceRequest
     }
 
     /**
-     * The body as sent: the given content, or the JSON body encoded.
+     * Return the raw body or encode the configured JSON payload.
      *
      * @throws JsonException
      */
     public function getBody(): ?string
     {
-        return $this->content ?? ($this->json !== null
-            ? json_encode($this->json, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR)
-            : null);
+        if ($this->content !== null || $this->json === null) {
+            return $this->content;
+        }
+
+        return json_encode(
+            $this->json,
+            JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR,
+        );
     }
 
     public function getContentType(): string
@@ -538,31 +550,18 @@ class PendingServiceRequest
         return $this->timeout;
     }
 
-    public function bypassesCircuitBreaker(): bool
-    {
-        return $this->bypassCircuitBreaker;
-    }
-
     /**
-     * The exception answering a response that is not 2xx.
+     * Build an exception from a failed service response.
      */
     protected function failure(ServiceResponse $response): ServiceRequestException
     {
-        $errors = $this->exposeErrors ? $response->json('errors') : null;
+        $body = $response->json();
 
         return new ServiceRequestException(
             $response->status(),
-            errors: is_array($errors) && $errors !== [] ? $errors : null,
+            body: is_array($body) ? $body : [],
             service: $this->service,
         );
-    }
-
-    /**
-     * The decoded body of the response, passed through the mapBody() callbacks.
-     */
-    private function mappedBody(): array
-    {
-        return array_reduce($this->bodyCallbacks, static fn (array $body, callable $callback): array => $callback($body), $this->send()->document());
     }
 
     /** @return array<array-key, mixed> */

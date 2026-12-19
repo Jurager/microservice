@@ -11,7 +11,6 @@ use Illuminate\Testing\PendingCommand;
 use Jurager\Microservice\Bus\Connection;
 use Jurager\Microservice\Bus\Contracts\MessageHandler;
 use Jurager\Microservice\Bus\HandlerDiscovery;
-use Jurager\Microservice\Signing\Signer;
 use Jurager\Microservice\Tests\TestCase;
 use Mockery;
 use Mockery\MockInterface;
@@ -165,15 +164,11 @@ class WorkerFanOutTest extends TestCase
     }
 
     /**
-     * A signed message of the type, as another service publishes it.
+     * A message of the type, as another service publishes it.
      */
     private function message(string $type, array $payload): MockInterface&AMQPMessage
     {
-        $signer = $this->app->make(Signer::class);
-
         $envelope = ['id' => (string) Str::uuid(), 'type' => $type, 'service' => 'test-service', 'occurred_at' => now()->toIso8601String(), 'request_id' => null, 'payload' => $payload];
-        $envelope['signature'] = $signer->signRaw(json_encode($envelope, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
-        $envelope['certificate'] = $signer->certificate();
 
         $message = Mockery::mock(AMQPMessage::class);
         $message->shouldReceive('getBody')->andReturn(json_encode($envelope));

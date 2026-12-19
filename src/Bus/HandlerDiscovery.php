@@ -9,7 +9,6 @@ use Jurager\Microservice\Bus\Contracts\MessageHandler;
 use ReflectionClass;
 use Symfony\Component\Finder\Finder;
 use Symfony\Component\Finder\SplFileInfo;
-use Throwable;
 
 /**
  * Discover configured and application message handlers.
@@ -122,17 +121,7 @@ class HandlerDiscovery
 
     private function isHandler(string $class): bool
     {
-        if (! class_exists($class)) {
-            return false;
-        }
-
-        try {
-            $reflection = new ReflectionClass($class);
-        } catch (Throwable) {
-            return false;
-        }
-
-        return ! $reflection->isAbstract() && $reflection->implementsInterface(MessageHandler::class);
+        return class_exists($class) && is_subclass_of($class, MessageHandler::class) && ! new ReflectionClass($class)->isAbstract();
     }
 
     protected function classFromFile(SplFileInfo $file): ?string

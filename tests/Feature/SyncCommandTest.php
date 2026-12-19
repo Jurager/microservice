@@ -19,7 +19,7 @@ class SyncCommandTest extends TestCase
     {
         parent::setUp();
 
-        config(['microservice.manifest.services' => ['pim'], 'microservice.discovery.pattern' => 'http://{service}.svc']);
+        config(['microservice.manifest.services' => ['pim'], 'microservice.url' => 'http://{service}.svc']);
 
         @unlink($this->app->getCachedRoutesPath());
     }
@@ -31,12 +31,10 @@ class SyncCommandTest extends TestCase
         parent::tearDown();
     }
 
-    private function manifest(string $baseUrl = 'http://pim.internal', int $timeout = 30, array $routes = []): array
+    private function manifest(array $routes = []): array
     {
         return [
             'service' => 'pim',
-            'base_url' => $baseUrl,
-            'timeout' => $timeout,
             'routes' => $routes ?: [['methods' => ['GET'], 'uri' => '/v1/products', 'name' => 'products.index']],
             'timestamp' => now()->toIso8601String(),
         ];
@@ -48,19 +46,6 @@ class SyncCommandTest extends TestCase
         file_put_contents($this->app->getCachedRoutesPath(), '<?php');
     }
 
-    public function test_a_changed_base_url_is_stored_even_when_the_routes_are_the_same(): void
-    {
-        $repository = $this->app->make(ManifestRepository::class);
-        $repository->store($this->manifest('http://pim.old'));
-
-        Http::fake(['*' => Http::response($this->manifest('http://pim.new', 15))]);
-
-        $this->artisan('microservice:sync')->assertSuccessful();
-
-        $this->assertSame('http://pim.new', $repository->get('pim')['base_url']);
-        $this->assertSame(15, $repository->get('pim')['timeout']);
-    }
-
     public function test_a_route_a_service_adds_is_served_by_the_gateway_once_synced(): void
     {
         $this->app->make(ManifestRepository::class)->store($this->manifest());
@@ -68,7 +53,7 @@ class SyncCommandTest extends TestCase
         Gateway::routes();
 
         Http::fake([
-            'pim.svc/microservice/manifest' => Http::response($this->manifest(routes: [
+            'pim.svc/microservice/manifest' => Http::response($this->manifest([
                 ['methods' => ['GET'], 'uri' => '/v1/products', 'name' => 'products.index'],
                 ['methods' => ['GET'], 'uri' => '/v1/categories', 'name' => 'categories.index'],
             ])),

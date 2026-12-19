@@ -68,4 +68,4 @@ Microservice::assertNotSent(fn (Request $request, string $service) => $service =
 
 In a test that should make no service calls, use `Microservice::assertNothingSent()`.
 
-Laravel's `Http::fake()`, `Http::assertSent()`, and `Http::preventStrayRequests()` also work. If you use `FakesServiceClient` in a test class, `$this->fakeService('catalog', $responses)` is shorthand for faking one service.
+Laravel's `Http::fake()`, `Http::assertSent()`, and `Http::preventStrayRequests()` also work.

@@ -12,8 +12,8 @@ use Illuminate\Support\Facades\Context;
 use Illuminate\Support\Facades\Log;
 use Illuminate\Support\Str;
 use Jurager\Microservice\Bus\Contracts\MessageHandler;
+use Jurager\Microservice\Bus\HandlerDiscovery;
 use Jurager\Microservice\Bus\Listener;
-use Jurager\Microservice\Signing\Signer;
 use Jurager\Microservice\Tests\TestCase;
 use Mockery;
 
@@ -26,7 +26,7 @@ class ListenerTest extends TestCase
     {
         FakeSyncHandler::$invocations = [];
 
-        $envelope = $this->signedEnvelope('test-service.sync', ['x' => 1]);
+        $envelope = $this->envelope('test-service.sync', ['x' => 1]);
         $result = app(Listener::class)->handle(FakeSyncHandler::class, $envelope);
 
         $this->assertTrue($result);
@@ -39,7 +39,7 @@ class ListenerTest extends TestCase
         Bus::fake([FakeQueuedHandler::class]);
         FakeQueuedHandler::$invocations = [];
 
-        $envelope = $this->signedEnvelope('test-service.queued', ['site_id' => 7]);
+        $envelope = $this->envelope('test-service.queued', ['site_id' => 7]);
         $result = app(Listener::class)->handle(FakeQueuedHandler::class, $envelope);
 
         $this->assertTrue($result);
@@ -47,45 +47,8 @@ class ListenerTest extends TestCase
         $this->assertCount(0, FakeQueuedHandler::$invocations, 'ShouldQueue handler must not run inline');
     }
 
-    public function test_rejects_envelope_with_invalid_signature(): void
-    {
-        FakeSyncHandler::$invocations = [];
-
-        Log::shouldReceive('warning')
-            ->once()
-            ->with('Listener: rejected envelope with invalid or missing signature', Mockery::any());
-
-        $envelope = [
-            'type' => 'test-service.sync',
-            'service' => 'attacker',
-            'occurred_at' => now()->toIso8601String(),
-            'request_id' => null,
-            'payload' => ['x' => 'tampered'],
-            'signature' => 'fake-signature',
-        ];
-
-        $result = app(Listener::class)->handle(FakeSyncHandler::class, $envelope);
-
-        $this->assertFalse($result);
-        $this->assertCount(0, FakeSyncHandler::$invocations);
-    }
-
-    public function test_accepts_unsigned_envelope_with_signing_switched_off(): void
-    {
-        config()->set('microservice.signing.enabled', false);
-        FakeSyncHandler::$invocations = [];
-
-        $envelope = ['type' => 'test-service.sync', 'payload' => ['x' => 42]];
-        $result = app(Listener::class)->handle(FakeSyncHandler::class, $envelope);
-
-        $this->assertTrue($result);
-        $this->assertSame(['x' => 42], FakeSyncHandler::$invocations[0]);
-    }
-
     public function test_the_handler_runs_with_the_message_in_the_context(): void
     {
-        config()->set('microservice.signing.enabled', false);
-
         app(Listener::class)->handle(FakeSyncHandler::class, [
             'id' => '0b5c9f6e-7a2b-4c1d-9e3f-2a1b0c9d8e7f',
             'type' => 'test-service.sync',
@@ -108,7 +71,7 @@ class ListenerTest extends TestCase
     {
         OccurredAtHandler::$received = null;
 
-        $envelope = $this->signedEnvelope('test-service.occurred', [], '2026-11-09T14:30:05+03:00');
+        $envelope = $this->envelope('test-service.occurred', [], '2026-11-09T14:30:05+03:00');
 
         $this->assertTrue(app(Listener::class)->handle(OccurredAtHandler::class, $envelope));
         $this->assertSame('2026-11-09T14:30:05+03:00', OccurredAtHandler::$received);
@@ -131,7 +94,7 @@ class ListenerTest extends TestCase
                 fn (array $ctx): bool => $ctx['class'] === ThrowingHandler::class && $ctx['error'] === 'boom'
             ));
 
-        $envelope = $this->signedEnvelope('test-service.throws', []);
+        $envelope = $this->envelope('test-service.throws', []);
         $result = app(Listener::class)->handle(ThrowingHandler::class, $envelope);
 
         $this->assertFalse($result);
@@ -141,15 +104,15 @@ class ListenerTest extends TestCase
     {
         InjectedHandler::$received = null;
 
-        $result = app(Listener::class)->handle(InjectedHandler::class, $this->signedEnvelope('test-service.injected', []));
+        $result = app(Listener::class)->handle(InjectedHandler::class, $this->envelope('test-service.injected', []));
 
         $this->assertTrue($result);
-        $this->assertInstanceOf(Signer::class, InjectedHandler::$received);
+        $this->assertInstanceOf(HandlerDiscovery::class, InjectedHandler::$received);
     }
 
-    private function signedEnvelope(string $type, array $payload, ?string $occurredAt = null): array
+    private function envelope(string $type, array $payload, ?string $occurredAt = null): array
     {
-        $envelope = [
+        return [
             'id' => (string) Str::uuid(),
             'type' => $type,
             'service' => 'test-service',
@@ -157,15 +120,6 @@ class ListenerTest extends TestCase
             'request_id' => null,
             'payload' => $payload,
         ];
-
-        $signer = app(Signer::class);
-
-        $envelope['signature'] = $signer->signRaw(
-            json_encode($envelope, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR),
-        );
-        $envelope['certificate'] = $signer->certificate();
-
-        return $envelope;
     }
 }
 
@@ -246,7 +200,7 @@ class ThrowingHandler implements MessageHandler
 
 class InjectedHandler implements MessageHandler
 {
-    public static ?Signer $received = null;
+    public static ?HandlerDiscovery $received = null;
 
     public static function type(): string
     {
@@ -258,9 +212,9 @@ class InjectedHandler implements MessageHandler
         return new static();
     }
 
-    public function handle(Signer $signer): void
+    public function handle(HandlerDiscovery $discovery): void
     {
-        self::$received = $signer;
+        self::$received = $discovery;
     }
 }
 

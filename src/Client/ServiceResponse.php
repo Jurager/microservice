@@ -4,84 +4,113 @@ declare(strict_types=1);
 
 namespace Jurager\Microservice\Client;
 
+use Illuminate\Database\Eloquent\Collection;
 use Illuminate\Http\Client\Response;
 use Illuminate\Http\Response as HttpResponse;
-use Jurager\Microservice\JsonApi\CollectionDocument;
-use Jurager\Microservice\JsonApi\Item;
-use Jurager\Microservice\JsonApi\ItemDocument;
+use Jurager\Microservice\Http\BridgeResponse;
+use Override;
 
 /**
- * An HTTP client response with JSON:API document helpers.
+ * Wrap an upstream HTTP response and expose Bridge frames as JSON.
  */
 class ServiceResponse extends Response
 {
-    /**
-     * Upstream headers describing the connection rather than the response.
-     */
     private const array HOP_BY_HOP = ['transfer-encoding', 'connection', 'keep-alive'];
 
-    /**
-     * Wrap a response of Laravel's HTTP client.
-     */
-    public static function from(Response $response): static
+    protected string $service = '';
+
+    private ?string $frame = null;
+
+    private ?string $jsonBody = null;
+
+    public static function from(Response $response, string $service = ''): static
     {
-        $wrapped = new static($response->toPsrResponse());
+        $psr = $response->toPsrResponse();
+        $contentType = BridgeResponse::typeOfFrame($psr->getHeaderLine('Content-Type'));
+        $frame = null;
+
+        if ($contentType !== null) {
+            $frame = (string) $psr->getBody();
+
+            // The original length describes the binary frame, not the JSON body.
+            $psr = $psr
+                ->withHeader('Content-Type', $contentType)
+                ->withoutHeader('Content-Length');
+        }
+
+        $wrapped = new static($psr);
         $wrapped->transferStats = $response->transferStats;
+        $wrapped->service = $service;
+        $wrapped->frame = $frame;
 
         return $wrapped;
     }
 
     /**
-     * The body as a JSON:API collection document.
-     *
-     * @template T of Item
-     *
-     * @param  class-string<T>  $itemClass
-     * @return CollectionDocument<T>
+     * Transcode the frame only when the JSON string is requested.
      */
-    public function collection(string $itemClass = Item::class): CollectionDocument
+    #[Override]
+    public function body(): string
     {
-        return new CollectionDocument($this->document(), $itemClass);
+        if ($this->frame === null) {
+            return parent::body();
+        }
+
+        return $this->jsonBody ??= \Bridge\transcode($this->frame);
     }
 
     /**
-     * The body as a JSON:API single-resource document.
-     *
-     * @template T of Item
-     *
-     * @param  class-string<T>  $itemClass
-     * @return ItemDocument<T>
+     * Decode frames directly without building an intermediate JSON string.
      */
-    public function item(string $itemClass = Item::class): ItemDocument
+    #[Override]
+    public function json($key = null, $default = null, $flags = null): mixed
     {
-        return new ItemDocument($this->document(), $itemClass);
+        if ($this->frame === null) {
+            return parent::json($key, $default, $flags);
+        }
+
+        $this->decoded ??= \Bridge\decode($this->frame);
+
+        if ($key === null) {
+            return $this->decoded;
+        }
+
+        return data_get($this->decoded, $key, $default);
     }
 
-    /**
-     * The decoded body, or an empty document when the body is not a JSON object.
-     */
-    public function document(): array
+    /** @return Collection<int, RemoteModel> */
+    public function models(): Collection
     {
-        $decoded = $this->json();
-
-        return is_array($decoded) ? $decoded : [];
+        return RemoteModel::fromDocument((array) $this->json(), $this->service);
     }
 
-    /**
-     * The response as one of this application's, with its status, body and headers.
-     */
+    public function model(): ?RemoteModel
+    {
+        return $this->models()->first();
+    }
+
     public function passthrough(): HttpResponse
+    {
+        $headers = $this->passthroughHeaders();
+
+        return response($this->body(), $this->status(), $headers);
+    }
+
+    /** @return array<string, string> */
+    private function passthroughHeaders(): array
     {
         $headers = [];
 
         foreach ($this->headers() as $name => $values) {
-            if (! in_array(strtolower($name), self::HOP_BY_HOP, true)) {
-                $headers[$name] = implode(', ', $values);
+            if (in_array(strtolower($name), self::HOP_BY_HOP, true)) {
+                continue;
             }
+
+            $headers[$name] = implode(', ', $values);
         }
 
-        $headers['Content-Type'] ??= 'application/vnd.api+json';
+        $headers['Content-Type'] ??= 'application/json';
 
-        return response($this->body(), $this->status(), $headers);
+        return $headers;
     }
 }

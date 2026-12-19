@@ -10,7 +10,6 @@ use Illuminate\Support\Str;
 use Jurager\Microservice\Bus\Connection;
 use Jurager\Microservice\Bus\Contracts\MessageHandler;
 use Jurager\Microservice\Bus\HandlerDiscovery;
-use Jurager\Microservice\Signing\Signer;
 use Jurager\Microservice\Tests\TestCase;
 use Mockery;
 use PhpAmqpLib\Channel\AMQPChannel;
@@ -71,10 +70,7 @@ class WorkerRestartTest extends TestCase
             }
         });
 
-        $signer = $this->app->make(Signer::class);
         $envelope = ['id' => (string) Str::uuid(), 'type' => 'test-service.query', 'service' => 'test-service', 'occurred_at' => now()->toIso8601String(), 'request_id' => null, 'payload' => []];
-        $envelope['signature'] = $signer->signRaw(json_encode($envelope, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
-        $envelope['certificate'] = $signer->certificate();
 
         $message = Mockery::mock(AMQPMessage::class);
         $message->shouldReceive('getBody')->andReturn(json_encode($envelope));

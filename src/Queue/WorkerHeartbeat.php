@@ -9,40 +9,41 @@ use Illuminate\Queue\Events\JobProcessing;
 use Illuminate\Queue\Events\Looping;
 
 /**
- * Touches a file from queue:work so a liveness probe can spot a stuck worker.
+ * Maintain a heartbeat file so liveness probes can detect stalled queue workers.
  *
- * Laravel's --timeout is a signal handler, and PHP runs it only between PHP
- * operations. A job stuck inside a C call, such as a query waiting on a lock,
- * is never stopped by it.
+ * Laravel's timeout handler may be delayed while PHP is blocked inside a native
+ * call, such as a database query waiting for a lock.
  */
 final class WorkerHeartbeat
 {
-    private int $beatAt = 0;
+    private int $lastBeat = 0;
 
-    public function __construct(private readonly string $path) {}
-
-    /**
-     * Touch the file before each poll of the queue and when a job starts.
-     */
-    public function subscribe(Dispatcher $events): void
+    public function __construct(private readonly string $path)
     {
-        // Looping is dispatched with until(): returning false would pause the worker.
-        $events->listen([Looping::class, JobProcessing::class], function (): void {
-            $this->beat();
-        });
     }
 
     /**
-     * Touch the file, at most once per second.
+     * Update the heartbeat before each queue poll and when a job starts.
+     */
+    public function subscribe(Dispatcher $events): void
+    {
+        // Returning false from a Looping listener would pause the worker.
+        $events->listen([Looping::class, JobProcessing::class], $this->beat(...));
+    }
+
+    /**
+     * Update the heartbeat file at most once per second.
      */
     public function beat(): void
     {
-        if (time() === $this->beatAt) {
+        $now = time();
+
+        if ($now === $this->lastBeat) {
             return;
         }
 
         touch($this->path);
 
-        $this->beatAt = time();
+        $this->lastBeat = $now;
     }
 }

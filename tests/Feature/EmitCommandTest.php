@@ -24,8 +24,7 @@ class EmitCommandTest extends TestCase
                     && $routingKey === 'test.foo'
                     && is_array($envelope)
                     && $envelope['type'] === 'test.foo'
-                    && $envelope['payload'] === ['k' => 'v']
-                    && is_string($envelope['signature']);
+                    && $envelope['payload'] === ['k' => 'v'];
             });
 
         // A publish is only complete once the broker has accounted for it.
@@ -59,7 +58,7 @@ class EmitCommandTest extends TestCase
         $this->app->instance(Connection::class, $connection);
 
         $this->artisan('microservice:emit', ['type' => 'test.foo', 'payload' => '"just-a-string"'])
-            ->expectsOutputToContain('Payload must be a JSON object/array')
+            ->expectsOutputToContain('Payload must be a JSON object or array')
             ->assertFailed();
     }
 }

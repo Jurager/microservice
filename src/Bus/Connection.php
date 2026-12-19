@@ -42,11 +42,9 @@ class Connection
     /**
      * Get active AMQP channel, connecting if necessary.
      *
-     * @param  int|null  $heartbeat  Overrides the configured heartbeat for a newly opened connection.
-     *
      * @throws Exception
      */
-    public function channel(?int $heartbeat = null): AMQPChannel
+    public function channel(): AMQPChannel
     {
         if ($this->channel !== null && $this->isConnected() && ! $this->idled()) {
             $this->usedAt = microtime(true);
@@ -56,7 +54,7 @@ class Connection
 
         $this->close();
 
-        $this->connection = $this->factory->make($heartbeat);
+        $this->connection = $this->factory->make();
         $this->channel = $this->prepare($this->connection);
         $this->usedAt = microtime(true);
 

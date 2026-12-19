@@ -62,7 +62,7 @@ api.catalog.product.updated
 api.catalog.product.updated.dlq
 ```
 
-Invalid JSON, invalid signatures, and synchronous handler failures are sent there. Queued handler failures use Laravel's queue system instead.
+Invalid JSON and synchronous handler failures are sent there. Queued handler failures use Laravel's queue system instead.
 
 Each queue dead-letters to the `events.dlx` exchange with its own name as the routing key, and its dead-letter queue is bound by that name:
 
