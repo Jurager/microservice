@@ -28,7 +28,7 @@ Start with [installation](installation.md) and [signing credentials](certificate
 ## Serving requests
 
 - [Verifying requests and preventing duplicates](security.md)
-- [Returning JSON:API resources](json-api.md)
+- [JSON:API pagination and errors](json-api.md)
 - [Setting up a gateway](gateway.md)
 - [Checking service health](health.md)
 

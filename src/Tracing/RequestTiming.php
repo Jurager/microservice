@@ -43,14 +43,12 @@ final class RequestTiming
     }
 
     /**
-     * Add the document timings an upstream service reported, prefixed with its name.
+     * Add the total time an upstream service reported, prefixed with its name.
      */
     public function upstream(string $service, ?string $header): void
     {
-        preg_match_all('/(?:^|,)\s*(app_total|jsonapi_load|jsonapi_render);\s*dur=([0-9]+(?:\.[0-9]+)?)(?=\s*(?:,|$))/', $header ?? '', $matches, PREG_SET_ORDER);
-
-        foreach ($matches as [, $metric, $duration]) {
-            $this->add($service.'_'.$metric, (float) $duration);
+        if (preg_match('/(?:^|,)\s*app_total;\s*dur=([0-9]+(?:\.[0-9]+)?)(?=\s*(?:,|$))/', $header ?? '', $matches)) {
+            $this->add($service.'_app_total', (float) $matches[1]);
         }
     }
 

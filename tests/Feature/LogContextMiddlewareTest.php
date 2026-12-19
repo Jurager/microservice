@@ -6,15 +6,13 @@ namespace Jurager\Microservice\Tests\Feature;
 
 use Illuminate\Contracts\Queue\ShouldQueue;
 use Illuminate\Foundation\Bus\Dispatchable;
-use Illuminate\Http\Request;
-use Illuminate\Http\Resources\JsonApi\JsonApiResource;
 use Illuminate\Support\Facades\Context;
 use Illuminate\Support\Facades\Facade;
 use Illuminate\Support\Facades\Queue;
 use Illuminate\Support\Str;
 use Jurager\Microservice\Http\Middleware\LogContext;
-use Jurager\Microservice\JsonApi\Concerns\WithEagerIncludes;
 use Jurager\Microservice\Tests\TestCase;
+use Jurager\Microservice\Tracing\RequestTiming;
 
 class LogContextMiddlewareTest extends TestCase
 {
@@ -27,7 +25,11 @@ class LogContextMiddlewareTest extends TestCase
 
             return response()->json(['ok' => true]);
         })->middleware(LogContext::class);
-        $router->get('/test/timed-resource', fn () => TimingResource::collection(collect([['id' => '1']])))->middleware(LogContext::class);
+        $router->get('/test/timed', function (RequestTiming $timing) {
+            $timing->add('report', 12.5);
+
+            return response()->json(['ok' => true]);
+        })->middleware(LogContext::class);
     }
 
     /** Hit the route with the given headers and read the Context it ran with. */
@@ -114,43 +116,22 @@ class LogContextMiddlewareTest extends TestCase
         $this->assertArrayNotHasKey('trace_id', $context);
     }
 
-    public function test_document_timings_reach_the_response_and_do_not_leak_into_another_request(): void
+    public function test_timings_reach_the_response_and_do_not_leak_into_another_request(): void
     {
-        $response = $this->getJson('/test/timed-resource')->assertOk();
+        $response = $this->getJson('/test/timed')->assertOk();
         $header = $response->headers->get('Server-Timing');
-        $this->assertStringContainsString('jsonapi_load;dur=', $header);
-        $this->assertStringContainsString('jsonapi_render;dur=', $header);
+        $this->assertStringContainsString('report;dur=12.500', $header);
         $this->assertStringContainsString('app_total;dur=', $header);
 
         $next = $this->getJson('/test/endpoint')->assertOk();
-        $this->assertStringNotContainsString('jsonapi_load', $next->headers->get('Server-Timing'));
+        $this->assertStringNotContainsString('report', $next->headers->get('Server-Timing'));
     }
 
     public function test_response_timings_can_be_disabled(): void
     {
         config(['microservice.tracing.timings' => false]);
 
-        $this->getJson('/test/timed-resource')->assertOk()->assertHeaderMissing('Server-Timing');
-    }
-}
-
-class TimingResource extends JsonApiResource
-{
-    use WithEagerIncludes;
-
-    public function toId(Request $request): string
-    {
-        return $this['id'];
-    }
-
-    public function toType(Request $request): string
-    {
-        return 'timing';
-    }
-
-    public function toAttributes(Request $request): array
-    {
-        return ['ok' => true];
+        $this->getJson('/test/timed')->assertOk()->assertHeaderMissing('Server-Timing');
     }
 }
 

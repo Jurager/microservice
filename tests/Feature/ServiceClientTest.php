@@ -560,18 +560,18 @@ class ServiceClientTest extends TestCase
         $this->assertFalse($verify());
     }
 
-    public function test_upstream_render_timings_are_forwarded_to_the_incoming_request(): void
+    public function test_the_upstream_total_time_is_forwarded_to_the_incoming_request(): void
     {
         $incoming = \Illuminate\Http\Request::create('/products');
         $this->app->instance('request', $incoming);
 
-        $this->client([Http::response('{}', 200, ['Server-Timing' => 'jsonapi_load;dur=12.5, jsonapi_render;dur=3, private_metric;dur=99'])])
+        $this->client([Http::response('{}', 200, ['Server-Timing' => 'http_mms;dur=3, app_total;dur=12.5, private_metric;dur=99'])])
             ->service('pim')->get('/products')->send();
 
         $header = $this->app->make(RequestTiming::class)->header();
         $this->assertStringContainsString('http_pim;dur=', $header);
-        $this->assertStringContainsString('pim_jsonapi_load;dur=12.500', $header);
-        $this->assertStringContainsString('pim_jsonapi_render;dur=3.000', $header);
+        $this->assertStringContainsString('pim_app_total;dur=12.500', $header);
+        $this->assertStringNotContainsString('http_mms', $header);
         $this->assertStringNotContainsString('private_metric', $header);
     }
 
@@ -581,12 +581,12 @@ class ServiceClientTest extends TestCase
         $this->app->instance('request', $incoming);
 
         $client = $this->client([
-            Http::response('{}', 200, ['Server-Timing' => 'jsonapi_render;dur=3']),
-            Http::response('{}', 200, ['Server-Timing' => 'jsonapi_render;dur=5']),
+            Http::response('{}', 200, ['Server-Timing' => 'app_total;dur=3']),
+            Http::response('{}', 200, ['Server-Timing' => 'app_total;dur=5']),
         ]);
 
         $client->parallel([$client->service('pim')->get('/products'), $client->service('pim')->get('/categories')]);
 
-        $this->assertStringContainsString('pim_jsonapi_render;dur=8.000', $this->app->make(RequestTiming::class)->header());
+        $this->assertStringContainsString('pim_app_total;dur=8.000', $this->app->make(RequestTiming::class)->header());
     }
 }
