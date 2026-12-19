@@ -11,7 +11,7 @@ use Jurager\Microservice\Facades\MessageBus;
 MessageBus::publish('catalog.product.updated', ['product_id' => $product->id]);
 ```
 
-Events use the publishing service's signing key and certificate. The receiving service verifies them before dispatching a handler.
+Events aren't signed: anyone who can publish to the broker can send any event, so give access to it only to your services.
 
 ## Configuration
 
@@ -64,7 +64,7 @@ Set `MESSAGE_BUS_AFTER_COMMIT=false` to always publish immediately.
 
 ## Event envelope
 
-Each event is sent as a signed envelope:
+Each event is sent in an envelope:
 
 ```json
 {
@@ -73,9 +73,7 @@ Each event is sent as a signed envelope:
     "service": "orders",
     "occurred_at": "2026-11-09T14:30:05+03:00",
     "request_id": "a1a2a3a4-b1b2-c1c2-d1d2-d3d4d5d6d7d8",
-    "payload": {"order_id": 42},
-    "signature": "...",
-    "certificate": "..."
+    "payload": {"order_id": 42}
 }
 ```
 
@@ -85,7 +83,7 @@ Each event is sent as a signed envelope:
 MessageBus::publish('orders.order.shipped', ['order_id' => $order->id], $order->shipped_at);
 ```
 
-Any `DateTimeInterface` is accepted. The signature covers `occurred_at`, so receivers can trust it.
+Any `DateTimeInterface` is accepted.
 
 Handlers receive the payload. Their log context includes `message_id`, `message_type`, `message_publisher`, `request_id`, and `message_occurred_at`.
 

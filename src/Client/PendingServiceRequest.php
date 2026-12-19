@@ -48,24 +48,17 @@ class PendingServiceRequest
     protected ?array $multipart = null;
 
     /**
-     * Seconds the request may take; the endpoint's default when null.
+     * Seconds the request may take; the configured limit when null.
      */
     protected ?int $timeout = null;
-
-    /**
-     * Keep the answer of the service in the exception thrown by send().
-     */
-    protected bool $exposeErrors = true;
 
     /**
      * Throw ServiceRequestException for a response that is not 2xx.
      */
     protected bool $throwOnFailure = true;
 
-    protected bool $bypassCircuitBreaker = false;
-
     /**
-     * The peer deduplicates this write by its X-Request-Id, so it may be retried.
+     * The peer deduplicates this write by its X-Request-Id, so it may be repeated.
      */
     protected bool $idempotent = false;
 
@@ -238,16 +231,6 @@ class PendingServiceRequest
     }
 
     /**
-     * Leave the answer of the service out of the exception send() throws.
-     */
-    public function withoutErrors(): static
-    {
-        $this->exposeErrors = false;
-
-        return $this;
-    }
-
-    /**
      * Return a response that is not 2xx instead of throwing.
      */
     public function withoutThrowing(): static
@@ -258,17 +241,7 @@ class PendingServiceRequest
     }
 
     /**
-     * Send even while the circuit breaker of the service is open.
-     */
-    public function withoutCircuitBreaker(): static
-    {
-        $this->bypassCircuitBreaker = true;
-
-        return $this;
-    }
-
-    /**
-     * The peer deduplicates this write by its X-Request-Id, so a failed attempt may be repeated, a key gives every send of the operation the same ID.
+     * The peer deduplicates this write by its X-Request-Id, so it may be repeated. A key gives every send of the operation the same ID.
      */
     public function idempotent(?string $key = null): static
     {
@@ -479,7 +452,7 @@ class PendingServiceRequest
     }
 
     /**
-     * The query string exactly as it is sent and signed.
+     * The query string exactly as it is sent.
      */
     public function getQueryString(): string
     {
@@ -528,17 +501,12 @@ class PendingServiceRequest
         return $this->timeout;
     }
 
-    public function bypassesCircuitBreaker(): bool
-    {
-        return $this->bypassCircuitBreaker;
-    }
-
     /**
      * The exception answering a response that is not 2xx.
      */
     protected function failure(ServiceResponse $response): ServiceRequestException
     {
-        $body = $this->exposeErrors ? $response->json() : null;
+        $body = $response->json();
 
         return new ServiceRequestException($response->status(), body: is_array($body) ? $body : [], service: $this->service);
     }

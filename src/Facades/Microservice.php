@@ -12,7 +12,7 @@ use Jurager\Microservice\Client\ServiceResponse;
 use Jurager\Microservice\Testing\FakeServices;
 
 /**
- * Send signed HTTP requests to other services.
+ * Send HTTP requests to other services.
  *
  * @method static PendingServiceRequest service(string $name)
  * @method static array<string|int, ServiceResponse> parallel(array<string|int, PendingServiceRequest> $requests, int $concurrency = 0)
@@ -47,28 +47,23 @@ class Microservice extends Facade
     /** @param  callable(Request, string): bool  $callback  Receives the request and the service name. */
     public static function assertSent(callable $callback): void
     {
-        static::fakes()->assertSent($callback);
+        static::fake()->assertSent($callback);
     }
 
     /** @param  callable(Request, string): bool  $callback  Receives the request and the service name. */
     public static function assertNotSent(callable $callback): void
     {
-        static::fakes()->assertNotSent($callback);
+        static::fake()->assertNotSent($callback);
     }
 
     public static function assertSentCount(int $count): void
     {
-        static::fakes()->assertSentCount($count);
+        static::fake()->assertSentCount($count);
     }
 
     public static function assertNothingSent(): void
     {
-        static::fakes()->assertNothingSent();
-    }
-
-    private static function fakes(): FakeServices
-    {
-        return static::fake();
+        static::fake()->assertNothingSent();
     }
 
     protected static function getFacadeAccessor(): string

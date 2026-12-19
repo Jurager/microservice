@@ -3,7 +3,7 @@ title: Sending service requests
 weight: 20
 ---
 
-You can send a signed request using the `Microservice` facade:
+You can send a request using the `Microservice` facade:
 
 ```php
 use Jurager\Microservice\Facades\Microservice;
@@ -15,7 +15,7 @@ $response = Microservice::service('catalog')
     ->send();
 ```
 
-The client resolves the service URL and adds signing headers automatically. A request is sent when you call `send()`, `models()`, `model()`, or `paginate()`.
+The client builds the service URL from [its configuration](installation.md#service-urls). A request is sent when you call `send()`, `models()`, `model()`, or `paginate()`.
 
 ## Sending requests
 
@@ -27,7 +27,7 @@ $response = Microservice::service('orders')
     ->send();
 ```
 
-Writes receive an `X-Request-Id`, retained across retries for [idempotency](security.md#idempotency).
+Writes receive an `X-Request-Id` for [idempotency](security.md#idempotency).
 
 ### Query parameters and headers
 
@@ -65,7 +65,7 @@ $response = Microservice::service('catalog')->post('/v1/products/42/images')
     ->send();
 ```
 
-Multipart replaces the JSON body. Its body is excluded from the request signature.
+Multipart replaces the JSON body.
 
 ## Working with responses
 
@@ -93,11 +93,9 @@ Use `Microservice::parallel()` to send requests concurrently. See [fetching in b
 
 Use `chunk()` for batches of values or `missing()` to check existence. See [bulk lookups](batching.md#fetching-in-bulk).
 
-## Retries
+## Repeating a write
 
-[Enable retries](resilience.md#retries) for temporary connection and server failures. Mark a write `idempotent()` only when the receiving service deduplicates it.
-
-A write gets a random `X-Request-Id`, so only its own retries are deduplicated. Pass a key to give an operation the same ID whenever it is sent — the receiving service then answers a later repeat, such as a checkout submitted again after a timeout, with the first response:
+The client sends every request once. Mark a write `idempotent()` when the receiving service deduplicates it, as the [idempotency middleware](security.md#idempotency) does. Pass a key to give an operation the same `X-Request-Id` whenever it is sent — the receiving service then answers a later repeat, such as a checkout submitted again after a timeout, with the first response:
 
 ```php
 Microservice::service('orders')
@@ -110,17 +108,13 @@ Microservice::service('orders')
 
 A process keeps its connections open for up to 30 seconds and reuses them, so the new pods of a service soon get their share of requests. This covers reads and writes marked `idempotent()`. Any other write opens a connection of its own: cURL repeats a request by itself when the connection it reused breaks.
 
-## Circuit breaker
-
-[Enable a circuit breaker](resilience.md#circuit-breaker) to stop calls to a failing service. Use `withoutCircuitBreaker()` to bypass it for one request.
-
 ## Distributed tracing
 
 The client propagates W3C trace headers. Set `SERVICE_TRACING_ENABLED=false` to disable this. Register [LogContext](installation.md#middleware) to include request and trace IDs in logs, queued jobs, and events.
 
 ## Error handling
 
-Non-2xx responses throw `ServiceRequestException`. Transport failures and open circuits throw `ServiceUnavailableException`.
+Non-2xx responses throw `ServiceRequestException`. Transport failures throw `ServiceUnavailableException`.
 
 Use `withoutThrowing()` to inspect an HTTP error response yourself:
 
@@ -151,7 +145,7 @@ try {
 }
 ```
 
-When you let the exception through, your client gets the same status and body for a `4xx` answer, except `401` and `407`. Those statuses and `5xx` answers become `502` with the answer of the service hidden. Transport failures also become `502`. Use `withoutErrors()` to leave the answer out of the exception.
+When you let the exception through, your client gets the same status and body for a `4xx` answer, except `401` and `407`. Those statuses and `5xx` answers become `502` with the answer of the service hidden. Transport failures also become `502`.
 
 ### Error format
 

@@ -41,7 +41,6 @@ class ManifestBuilderTest extends TestCase
         $this->assertSame('test-service', $manifest['service']);
         $this->assertNotEmpty($manifest['routes']);
         $this->assertArrayHasKey('timestamp', $manifest);
-        $this->assertArrayHasKey('base_url', $manifest);
 
         $methods = array_merge(...array_column($manifest['routes'], 'methods'));
         $this->assertContains('GET', $methods);

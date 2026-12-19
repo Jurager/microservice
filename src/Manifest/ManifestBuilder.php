@@ -9,32 +9,26 @@ use Illuminate\Contracts\Routing\Registrar;
 use Illuminate\Routing\Route;
 
 /**
- * Builds the manifest this service publishes: where it answers and which routes it exposes.
+ * Builds the manifest this service publishes: the routes it exposes.
  */
 class ManifestBuilder
 {
     /**
      * @param  string  $service  This service's name.
-     * @param  string|null  $baseUrl  The URL the service answers at.
-     * @param  int  $timeout  Request timeout clients should use.
      * @param  string|list<string>  $prefix  URI prefix(es) of the exposed routes, comma-separated or a list; empty exposes all.
      */
     public function __construct(
         private readonly Registrar $router,
         #[Config('microservice.name', 'app')] private readonly string $service = 'app',
-        #[Config('app.url')] private readonly ?string $baseUrl = null,
-        #[Config('microservice.manifest.timeout', 30)] private readonly int $timeout = 30,
         #[Config('microservice.manifest.prefix', '')] private readonly string|array $prefix = '',
     ) {
     }
 
-    /** @return array{service: string, base_url: string|null, timeout: int, routes: list<array<string, mixed>>, timestamp: string} */
+    /** @return array{service: string, routes: list<array<string, mixed>>, timestamp: string} */
     public function build(): array
     {
         return [
             'service' => $this->service,
-            'base_url' => $this->baseUrl,
-            'timeout' => $this->timeout,
             'routes' => $this->routes(),
             'timestamp' => now()->toIso8601String(),
         ];

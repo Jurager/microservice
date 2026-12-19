@@ -18,7 +18,6 @@ use Throwable;
 readonly class Listener
 {
     public function __construct(
-        private MessageBus $bus,
         private LoggerInterface $logger,
         private Container $container,
     ) {
@@ -32,14 +31,6 @@ readonly class Listener
         if (! is_subclass_of($handlerClass, MessageHandler::class)) {
             $this->logger->error('Listener: not a MessageHandler', [
                 'class' => $handlerClass,
-            ]);
-
-            return false;
-        }
-
-        if (! $this->bus->verify($envelope)) {
-            $this->logger->warning('Listener: rejected envelope with invalid or missing signature', [
-                'type' => $envelope['type'] ?? null,
             ]);
 
             return false;

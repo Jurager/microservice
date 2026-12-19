@@ -9,40 +9,32 @@ use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Contracts\Cache\LockProvider;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Contracts\Foundation\Application;
+use Illuminate\Contracts\Routing\ResponseFactory as ResponseFactoryContract;
+use Illuminate\Contracts\View\Factory as ViewFactory;
 use Illuminate\Foundation\Console\AboutCommand;
 use Illuminate\Foundation\Exceptions\Handler;
 use Illuminate\Routing\Events\Routing;
 use Illuminate\Support\ServiceProvider;
-use InvalidArgumentException;
 use Jurager\Microservice\Bus\Connection;
 use Jurager\Microservice\Bus\ConnectionFactory;
 use Jurager\Microservice\Bus\HandlerDiscovery;
 use Jurager\Microservice\Bus\Listener;
 use Jurager\Microservice\Bus\MessageBus;
-use Jurager\Microservice\Client\CircuitBreaker;
 use Jurager\Microservice\Client\ResponseMemo;
 use Jurager\Microservice\Client\ServiceClient;
-use Jurager\Microservice\Client\ServiceDiscovery;
 use Jurager\Microservice\Commands\EmitCommand;
 use Jurager\Microservice\Commands\EventsCommand;
 use Jurager\Microservice\Commands\ListenCommand;
-use Jurager\Microservice\Commands\Signing\AuthorityGenerateCommand;
-use Jurager\Microservice\Commands\Signing\CertificateIssueCommand;
-use Jurager\Microservice\Commands\Signing\KeygenCommand;
 use Jurager\Microservice\Commands\SyncCommand;
 use Jurager\Microservice\Gateway\Gateway;
-use Jurager\Microservice\Health\Checks\CacheCheck;
-use Jurager\Microservice\Health\HealthChecker;
 use Jurager\Microservice\Http\Middleware\Idempotency;
-use Jurager\Microservice\Http\Middleware\JsonApiPagination;
-use Jurager\Microservice\Http\Middleware\TrustPeer;
+use Jurager\Microservice\Http\ResponseFactory;
 use Jurager\Microservice\Logs\LogChannels;
 use Jurager\Microservice\Logs\LogHandler;
 use Jurager\Microservice\Logs\LogStore;
 use Jurager\Microservice\Logs\Recorder;
 use Jurager\Microservice\Manifest\ManifestRepository;
 use Jurager\Microservice\Queue\WorkerHeartbeat;
-use Jurager\Microservice\Signing\Signer;
 use Jurager\Microservice\Tracing\RequestTiming;
 use RuntimeException;
 use Symfony\Component\HttpKernel\Exception\HttpException;
@@ -57,17 +49,12 @@ class MicroserviceServiceProvider extends ServiceProvider
     public function register(): void
     {
         $this->mergeConfigFrom(__DIR__.'/../config/microservice.php', 'microservice');
-        $this->normalizeServicesConfig();
-        $this->normalizePeersConfig();
         $this->configureExceptions();
 
         $this->registerCacheStore();
 
         $this->app->singleton(ManifestRepository::class);
         $this->app->singleton(Gateway::class);
-        $this->app->singleton(Signer::class);
-        $this->app->singleton(ServiceDiscovery::class);
-        $this->app->singleton(CircuitBreaker::class);
         $this->app->scoped(ResponseMemo::class);
         $this->app->scoped(RequestTiming::class);
         $this->app->singleton(ServiceClient::class);
@@ -78,9 +65,6 @@ class MicroserviceServiceProvider extends ServiceProvider
         $this->app->singleton(ConnectionFactory::class);
         $this->app->singleton(LogStore::class);
         $this->app->singleton(LogChannels::class);
-        $this->app->when(HealthChecker::class)->needs('$checks')->give(
-            static fn (Application $app): array => array_map($app->make(...), (array) config('microservice.health.checks', [])),
-        );
     }
 
     /**
@@ -89,12 +73,8 @@ class MicroserviceServiceProvider extends ServiceProvider
     private function registerCacheStore(): void
     {
         $this->app->when([
-            CacheCheck::class,
-            CircuitBreaker::class,
-            HealthChecker::class,
             Idempotency::class,
             ManifestRepository::class,
-            TrustPeer::class,
         ])->needs(CacheRepository::class)->give(static function (Application $app): CacheRepository {
             $name = config('microservice.cache.store');
             $store = is_string($name) && $name !== '' ? $app['cache']->store($name) : $app->make(CacheRepository::class);
@@ -127,7 +107,7 @@ class MicroserviceServiceProvider extends ServiceProvider
      */
     public function boot(): void
     {
-        JsonApiPagination::registerLinks();
+        $this->registerResponses();
         $this->registerSchedule();
         $this->registerOptimize();
         $this->registerGatewayRefresh();
@@ -136,7 +116,6 @@ class MicroserviceServiceProvider extends ServiceProvider
 
         $this->registerAbout();
 
-        $this->loadTranslationsFrom(__DIR__.'/../lang', 'microservice');
         $this->loadRoutesFrom(__DIR__.'/../routes/microservice.php');
 
         if ($this->app->runningInConsole()) {
@@ -149,64 +128,18 @@ class MicroserviceServiceProvider extends ServiceProvider
                 ListenCommand::class,
                 EventsCommand::class,
                 EmitCommand::class,
-                KeygenCommand::class,
-                AuthorityGenerateCommand::class,
-                CertificateIssueCommand::class,
             ]);
         }
     }
 
     /**
-     * Normalize manifest services configuration from string to array.
+     * Let the bridge extension write the responses.
      */
-    private function normalizeServicesConfig(): void
+    private function registerResponses(): void
     {
-        $raw = config('microservice.manifest.services');
-
-        if (is_array($raw)) {
-            return;
+        if (config('microservice.bridge')) {
+            $this->app->singleton(ResponseFactoryContract::class, static fn (Application $app): ResponseFactory => new ResponseFactory($app->make(ViewFactory::class), $app->make('redirect')));
         }
-
-        $services = [];
-
-        foreach (explode(',', (string) $raw) as $service) {
-            $cleaned = trim($service);
-
-            if ($cleaned !== '') {
-                $services[] = $cleaned;
-            }
-        }
-
-        config(['microservice.manifest.services' => $services]);
-    }
-
-    /**
-     * Normalize peer URLs, skipping empty entries and rejecting invalid values.
-     */
-    private function normalizePeersConfig(): void
-    {
-        $services = (array) config('microservice.manifest.services', []);
-        $peers = [];
-
-        foreach ((array) config('microservice.peers', []) as $name => $url) {
-            $url = is_string($url) ? rtrim(trim($url), '/') : '';
-
-            if ($url === '') {
-                continue;
-            }
-
-            if (! is_string($name) || $name === '' || ! preg_match('#^https?://[^\s/]+#i', $url)) {
-                throw new InvalidArgumentException("Invalid microservice.peers entry [$name]: expected a service name and an http(s) URL.");
-            }
-
-            if (in_array($name, $services, true)) {
-                throw new InvalidArgumentException("Service [$name] is both a peer and a manifest service; it must be addressed one way only.");
-            }
-
-            $peers[$name] = $url;
-        }
-
-        config(['microservice.peers' => $peers]);
     }
 
     /**
@@ -216,9 +149,8 @@ class MicroserviceServiceProvider extends ServiceProvider
     {
         AboutCommand::add('Microservice', fn (): array => [
             'Service' => (string) config('microservice.name'),
-            'Signing' => self::status(fn () => $this->app->make(Signer::class)->assertConfigured()),
             'Cache store' => self::status(fn () => $this->app->make(ManifestRepository::class), (string) (config('microservice.cache.store') ?: config('cache.default'))),
-            'Discovery' => config('microservice.discovery.pattern') ?: 'manifests',
+            'Services' => (string) config('microservice.url'),
             'Message bus' => config('microservice.bus.enabled') ? 'exchange '.config('microservice.bus.exchange') : 'disabled',
         ]);
     }
@@ -256,7 +188,7 @@ class MicroserviceServiceProvider extends ServiceProvider
     {
         $interval = (int) config('microservice.manifest.sync_interval', 5);
 
-        if ($interval <= 0 || $this->knownServices() === []) {
+        if ($interval <= 0 || SyncCommand::services() === []) {
             return;
         }
 
@@ -270,7 +202,7 @@ class MicroserviceServiceProvider extends ServiceProvider
      */
     protected function registerOptimize(): void
     {
-        if ($this->knownServices() !== []) {
+        if (SyncCommand::services() !== []) {
             $this->optimizes(optimize: 'microservice:sync', key: 'manifests');
         }
     }
@@ -342,18 +274,5 @@ class MicroserviceServiceProvider extends ServiceProvider
         if ($this->app->resolved('log')) {
             $this->app['log']->forgetChannel($default);
         }
-    }
-
-    /**
-     * Get the services whose manifests should be synchronized.
-     *
-     * @return list<string>
-     */
-    private function knownServices(): array
-    {
-        return array_values(array_unique([
-            ...(array) config('microservice.manifest.services', []),
-            ...array_keys((array) config('microservice.peers', [])),
-        ]));
     }
 }

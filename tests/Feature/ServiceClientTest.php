@@ -7,18 +7,14 @@ namespace Jurager\Microservice\Tests\Feature;
 use GuzzleHttp\Exception\ConnectException;
 use GuzzleHttp\Promise\Create;
 use GuzzleHttp\Psr7\Request as PsrRequest;
-use Illuminate\Contracts\Cache\Repository as Cache;
 use Illuminate\Http\Client\Request;
 use Illuminate\Support\Facades\Http;
-use Illuminate\Support\Str;
 use Jurager\Microservice\Client\ServiceClient;
 use Jurager\Microservice\Exceptions\SelfRequestException;
 use Jurager\Microservice\Exceptions\ServiceRequestException;
 use Jurager\Microservice\Exceptions\ServiceUnavailableException;
-use Jurager\Microservice\Signing\Signer;
 use Jurager\Microservice\Tests\TestCase;
 use Jurager\Microservice\Tracing\RequestTiming;
-use Mockery;
 use Throwable;
 
 class ServiceClientTest extends TestCase
@@ -27,20 +23,16 @@ class ServiceClientTest extends TestCase
     {
         parent::setUp();
 
-        config(['microservice.discovery.pattern' => 'http://{service}:8000']);
+        config(['microservice.url' => 'http://{service}:8000']);
     }
 
     /** @param  list<mixed>  $responses  Http::response() promises, or Throwables for transport failures. */
-    private function client(array $responses = [], ?Cache $cache = null): ServiceClient
+    private function client(array $responses = []): ServiceClient
     {
         Http::fake(['*' => Http::sequence(array_map(
             static fn (mixed $response) => $response instanceof Throwable ? Create::rejectionFor($response) : $response,
             $responses,
         ))]);
-
-        if ($cache !== null) {
-            $this->app->instance(Cache::class, $cache);
-        }
 
         return $this->app->make(ServiceClient::class);
     }
@@ -53,16 +45,6 @@ class ServiceClientTest extends TestCase
     private function refused(string $url = 'http://oms:8000/api/orders'): ConnectException
     {
         return new ConnectException('Connection refused', new PsrRequest('GET', $url));
-    }
-
-    private function cacheWithManifest(string $service, string $baseUrl, ?int $timeout = null): Cache
-    {
-        $cache = Mockery::mock(Cache::class);
-        $cache->shouldReceive('get')
-            ->with("microservice:manifest:$service")
-            ->andReturn(['service' => $service, 'base_url' => $baseUrl, 'timeout' => $timeout, 'routes' => []]);
-
-        return $cache;
     }
 
     public function test_successful_request_returns_service_response(): void
@@ -79,7 +61,7 @@ class ServiceClientTest extends TestCase
         $client = $this->client([Http::response()]);
 
         try {
-            $client->service('test-service')->get('/api/attributes')->withoutCircuitBreaker()->send();
+            $client->service('test-service')->get('/api/attributes')->send();
             $this->fail('Expected SelfRequestException.');
         } catch (SelfRequestException $error) {
             $this->assertSame('test-service', $error->service);
@@ -114,9 +96,9 @@ class ServiceClientTest extends TestCase
             && $request->attributes()[ServiceClient::SERVICE_ATTRIBUTE] === 'oms');
     }
 
-    public function test_peer_url_takes_precedence_over_discovery_pattern(): void
+    public function test_a_peer_is_reached_at_its_own_url(): void
     {
-        config(['microservice.peers' => ['api' => 'https://api.example.com']]);
+        config(['microservice.peers' => ['api' => 'https://api.example.com/', 'oms' => '']]);
 
         $client = $this->client([Http::response(), Http::response()]);
 
@@ -125,38 +107,6 @@ class ServiceClientTest extends TestCase
 
         $this->assertSame('https://api.example.com/v1/secure/attributes', $this->sent(0)->url());
         $this->assertSame('http://oms:8000/v1/orders', $this->sent(1)->url());
-    }
-
-    public function test_peer_is_never_resolved_from_its_own_manifest(): void
-    {
-        config(['microservice.peers' => ['api' => 'https://api.example.com']]);
-
-        $this->client([Http::response()], $this->cacheWithManifest('api', 'https://elsewhere.internal'))
-            ->service('api')->get('/v1/secure/attributes')->send();
-
-        $this->assertStringStartsWith('https://api.example.com/', $this->sent()->url());
-    }
-
-    public function test_request_carries_identity_and_signature_headers(): void
-    {
-        $this->client([Http::response()])->service('oms')->get('/api/orders')->send();
-
-        $request = $this->sent();
-        $this->assertTrue($request->hasHeader('X-Signature'));
-        $this->assertTrue($request->hasHeader('X-Timestamp'));
-        $this->assertTrue($request->hasHeader('X-Service-Cert'));
-        $this->assertSame('test-service', $request->header('X-Service-Name')[0]);
-        $this->assertSame('application/json', $request->header('Accept')[0]);
-    }
-
-    public function test_a_caller_cannot_claim_to_be_another_service(): void
-    {
-        $this->client([Http::response()])->service('oms')->get('/api/orders')
-            ->withHeaders(['X-Service-Name' => 'admin', 'X-Signature' => 'forged'])
-            ->send();
-
-        $this->assertSame(['test-service'], $this->sent()->header('X-Service-Name'));
-        $this->assertNotSame(['forged'], $this->sent()->header('X-Signature'));
     }
 
     public function test_forwards_custom_headers(): void
@@ -173,29 +123,6 @@ class ServiceClientTest extends TestCase
         $this->client([Http::response(), Http::response()])->service('oms')->post('/api/orders', ['a' => 1])->send();
 
         $this->assertMatchesRegularExpression('/^[0-9a-f-]{36}$/', $this->sent()->header('X-Request-Id')[0]);
-    }
-
-    public function test_safe_request_signatures_survive_a_proxy_adding_request_ids(): void
-    {
-        $client = $this->client(array_fill(0, 3, Http::response()));
-        $signer = $this->app->make(Signer::class);
-
-        foreach (['GET', 'HEAD', 'OPTIONS'] as $index => $method) {
-            $client->service('oms')->withMethod($method, '/microservice/manifest')->send();
-
-            $sent = $this->sent($index);
-            $received = \Illuminate\Http\Request::create($sent->url(), $method, content: $sent->body());
-            $requestId = $sent->header('X-Request-Id')[0] ?? (string) Str::uuid();
-            $received->headers->set('X-Request-Id', $requestId);
-
-            $this->assertTrue($signer->verify(
-                $received,
-                $sent->header('X-Signature')[0],
-                $sent->header('X-Timestamp')[0],
-                $sent->header('X-Service-Cert')[0],
-                'test-service',
-            ), "$method must sign a request ID before a proxy can add one.");
-        }
     }
 
     public function test_4xx_response_throws_with_the_upstream_status(): void
@@ -258,31 +185,9 @@ class ServiceClientTest extends TestCase
         $this->assertSame('http://oms:8000/api/orders?page=2&limit=10', $this->sent()->url());
     }
 
-    public function test_resolves_url_from_cache_manifest(): void
+    public function test_the_timeout_comes_from_the_request_or_the_configuration(): void
     {
-        config(['microservice.discovery.pattern' => null]);
-
-        $this->client([Http::response()], $this->cacheWithManifest('oms', 'http://oms-from-cache:9000'))->service('oms')->get('/api/orders')->send();
-
-        $this->assertStringStartsWith('http://oms-from-cache:9000/', $this->sent()->url());
-    }
-
-    public function test_throws_when_url_cannot_be_resolved(): void
-    {
-        config(['microservice.discovery.pattern' => null]);
-
-        $cache = Mockery::mock(Cache::class);
-        $cache->shouldReceive('get')->andReturn(null);
-
-        $this->expectException(ServiceUnavailableException::class);
-        $this->expectExceptionMessageMatches('/Cannot resolve base URL/');
-
-        $this->client([], $cache)->service('unknown')->get('/api/test')->send();
-    }
-
-    public function test_timeouts_come_from_the_manifest_the_request_or_the_default(): void
-    {
-        config(['microservice.discovery.pattern' => null]);
+        config(['microservice.timeout' => 15]);
 
         $timeouts = [];
         Http::fake(function (Request $request, array $options) use (&$timeouts) {
@@ -291,7 +196,6 @@ class ServiceClientTest extends TestCase
             return Http::response();
         });
 
-        $this->app->instance(Cache::class, $this->cacheWithManifest('oms', 'http://oms:8000', 15));
         $client = $this->app->make(ServiceClient::class);
 
         $client->service('oms')->get('/api/orders/1')->send();
@@ -300,7 +204,7 @@ class ServiceClientTest extends TestCase
         $this->assertSame([15, 3], $timeouts);
     }
 
-    public function test_multipart_request_is_signed_without_its_body(): void
+    public function test_a_multipart_request_sends_fields_and_files(): void
     {
         $stream = fopen('php://temp', 'r+');
         fwrite($stream, '{"products":[]}');
@@ -316,7 +220,6 @@ class ServiceClientTest extends TestCase
         $request = $this->sent();
         $this->assertStringContainsString('multipart/form-data', $request->header('Content-Type')[0]);
         $this->assertStringContainsString('{"products":[]}', $request->body());
-        $this->assertTrue($request->hasHeader('X-Signature'));
     }
 
     public function test_get_requests_are_memoized_within_request(): void
@@ -463,87 +366,6 @@ class ServiceClientTest extends TestCase
         $this->expectException(ServiceUnavailableException::class);
 
         $client->parallel([$client->service('oms')->get('/a'), $client->service('oms')->get('/b')]);
-    }
-
-    public function test_a_safe_request_is_retried_on_a_server_error(): void
-    {
-        config(['microservice.retries.max' => 2, 'microservice.retries.delay' => 0]);
-
-        $response = $this->client([Http::response(status: 503), Http::response(['data' => 'ok'])])->service('oms')->get('/api/orders')->send();
-
-        $this->assertSame('ok', $response->json('data'));
-        Http::assertSentCount(2);
-    }
-
-    public function test_a_write_is_not_retried_on_a_server_error(): void
-    {
-        config(['microservice.retries.max' => 2, 'microservice.retries.delay' => 0]);
-
-        $response = $this->client([Http::response(status: 500), Http::response(status: 201)])
-            ->service('oms')->post('/api/orders', ['a' => 1])->withoutThrowing()->send();
-
-        $this->assertSame(500, $response->status());
-        Http::assertSentCount(1);
-    }
-
-    public function test_a_write_marked_idempotent_is_retried_and_re_signed(): void
-    {
-        config(['microservice.retries.max' => 2, 'microservice.retries.delay' => 0]);
-
-        $response = $this->client([Http::response(status: 503), Http::response(status: 201)])
-            ->service('oms')->post('/api/orders', ['a' => 1])->idempotent()->send();
-
-        $this->assertSame(201, $response->status());
-        Http::assertSentCount(2);
-        $this->assertSame($this->sent(0)->header('X-Request-Id'), $this->sent(1)->header('X-Request-Id'));
-        $this->assertTrue($this->sent(1)->hasHeader('X-Signature'));
-    }
-
-    public function test_a_write_whose_connection_never_opened_is_retried(): void
-    {
-        config(['microservice.retries.max' => 2, 'microservice.retries.delay' => 0]);
-
-        $never = new ConnectException('Could not resolve host', new PsrRequest('POST', 'http://oms:8000'), handlerContext: ['errno' => CURLE_COULDNT_RESOLVE_HOST]);
-        $timedOut = new ConnectException('Operation timed out', new PsrRequest('POST', 'http://oms:8000'), handlerContext: ['errno' => CURLE_OPERATION_TIMEOUTED]);
-
-        $client = $this->client([$never, Http::response(status: 201), $timedOut, Http::response(status: 201)]);
-
-        $this->assertSame(201, $client->service('oms')->post('/api/orders', ['a' => 1])->send()->status());
-
-        $this->expectException(ServiceUnavailableException::class);
-
-        // A timeout may have reached the peer, so the write is not repeated.
-        $client->service('oms')->post('/api/orders', ['a' => 2])->send();
-    }
-
-    public function test_a_client_error_is_never_retried(): void
-    {
-        config(['microservice.retries.max' => 2, 'microservice.retries.delay' => 0]);
-
-        $this->client([Http::response(status: 404), Http::response()])->service('oms')->get('/api/orders/1')->withoutThrowing()->send();
-
-        Http::assertSentCount(1);
-    }
-
-    public function test_the_signature_covers_query_and_request_id_as_the_peer_receives_them(): void
-    {
-        config(['microservice.peers' => ['oms' => 'http://oms.test']]);
-
-        $this->client([Http::response()])->service('oms')->post('/api/orders', ['a' => 1])
-            ->withQueryParameters(['filter' => ['status' => 'new paid'], 'page' => ['number' => 2]])
-            ->send();
-
-        $sent = $this->sent();
-        $received = \Illuminate\Http\Request::create($sent->url(), 'POST', content: $sent->body());
-        $received->headers->set('X-Request-Id', $sent->header('X-Request-Id')[0]);
-        $signer = $this->app->make(Signer::class);
-        $verify = fn () => $signer->verify($received, $sent->header('X-Signature')[0], $sent->header('X-Timestamp')[0], $sent->header('X-Service-Cert')[0], 'test-service');
-
-        $this->assertTrue($verify());
-
-        // Replayed under another request id, the signature no longer holds.
-        $received->headers->set('X-Request-Id', '00000000-0000-0000-0000-000000000000');
-        $this->assertFalse($verify());
     }
 
     public function test_the_upstream_total_time_is_forwarded_to_the_incoming_request(): void

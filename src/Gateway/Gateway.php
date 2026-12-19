@@ -16,12 +16,13 @@ use Throwable;
 
 class Gateway
 {
-    /** @var list<array{group: array<string, mixed>, manifests: ManifestRepository, define: Closure(array<string, array>): list<Route>, version: string|false|null, routes: list<Route>}> */
+    /** @var list<array{group: array<string, mixed>, define: Closure(array<string, array>): list<Route>, version: string|false|null, routes: list<Route>}> */
     private array $registrations = [];
 
     public function __construct(
         private readonly Router $router,
         private readonly Container $container,
+        private readonly ManifestRepository $manifests,
         private readonly LoggerInterface $logger,
     ) {
     }
@@ -31,7 +32,7 @@ class Gateway
      *
      * @param  string[]|null  $services
      */
-    public static function routes(?Closure $overrides = null, ?array $services = null, ?string $controller = null, ?ManifestRepository $manifests = null): void
+    public static function routes(?Closure $overrides = null, ?array $services = null, ?string $controller = null): void
     {
         $builder = new GatewayRoutes();
 
@@ -39,7 +40,7 @@ class Gateway
             $overrides($builder);
         }
 
-        app(self::class)->register($manifests ?? app(ManifestRepository::class), $builder, $services, $controller ?? ProxyController::class);
+        app(self::class)->register($builder, $services, $controller ?? ProxyController::class);
     }
 
     /**
@@ -47,23 +48,20 @@ class Gateway
      */
     public function refresh(): void
     {
-        $changed = [];
+        try {
+            $version = $this->manifests->version();
 
-        foreach ($this->registrations as $index => $registration) {
-            try {
-                $version = $registration['manifests']->version();
-
-                if ($version !== $registration['version']) {
-                    $changed[$index] = [$version, $registration['manifests']->all()];
-                }
-            } catch (Throwable) {
-                // Keep the routes while the cache is down.
+            if (array_all($this->registrations, static fn (array $registration): bool => $registration['version'] === $version)) {
+                return;
             }
+
+            $stored = $this->manifests->all();
+        } catch (Throwable) {
+            // Keep the routes while the cache is down.
+            return;
         }
 
-        if ($changed !== []) {
-            $this->rebuild($changed);
-        }
+        $this->rebuild($version, $stored);
     }
 
     /**
@@ -78,14 +76,14 @@ class Gateway
     /**
      * @param  string[]|null  $services
      */
-    private function register(ManifestRepository $manifests, GatewayRoutes $builder, ?array $services, string $controller): void
+    private function register(GatewayRoutes $builder, ?array $services, string $controller): void
     {
         $stack = $this->router->getGroupStack();
         $define = fn (array $stored): array => $this->define($stored, $builder, $services, $controller);
 
         try {
-            $version = $manifests->version();
-            $stored = $manifests->all();
+            $version = $this->manifests->version();
+            $stored = $this->manifests->all();
         } catch (Throwable $e) {
             $this->logger->warning('Manifests are unreachable, no gateway routes registered.', ['error' => $e->getMessage()]);
 
@@ -96,7 +94,6 @@ class Gateway
 
         $this->registrations[] = [
             'group' => end($stack) ?: [],
-            'manifests' => $manifests,
             'define' => $define,
             'version' => $version,
             'routes' => $define($stored),
@@ -104,19 +101,20 @@ class Gateway
     }
 
     /**
-     * @param  array<int, array{string|null, array<string, array>}>  $changed
+     * @param  array<string, array>  $stored
      */
-    private function rebuild(array $changed): void
+    private function rebuild(?string $version, array $stored): void
     {
         $owners = [];
 
-        foreach (array_keys($changed) as $index) {
-            foreach ($this->registrations[$index]['routes'] as $route) {
+        foreach ($this->registrations as $index => $registration) {
+            foreach ($registration['routes'] as $route) {
                 $owners[spl_object_id($route)] = $index;
             }
         }
 
         $current = $this->router->getRoutes();
+        $pending = $this->registrations;
 
         // The router adds new routes to this collection.
         $this->router->setRoutes($routes = new RouteCollection());
@@ -126,15 +124,15 @@ class Gateway
 
             if ($index === null) {
                 $routes->add($route);
-            } elseif (isset($changed[$index])) {
-                $this->redefine($index, ...$changed[$index]);
+            } elseif (isset($pending[$index])) {
+                $this->redefine($index, $version, $stored);
 
-                unset($changed[$index]);
+                unset($pending[$index]);
             }
         }
 
         // Registrations that had no routes go last.
-        foreach ($changed as $index => [$version, $stored]) {
+        foreach (array_keys($pending) as $index) {
             $this->redefine($index, $version, $stored);
         }
 

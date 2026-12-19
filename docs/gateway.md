@@ -14,11 +14,11 @@ SERVICE_MANIFEST_SERVICES=catalog,orders
 SERVICE_DISCOVERY_PATTERN=http://{service}:8000
 ```
 
-List services to synchronize and set a URL pattern containing `{service}`.
+List services to synchronize and set [their URLs](installation.md#service-urls).
 
 ### Peers
 
-Declare services outside the discovery network as peers:
+Declare services whose URLs don't follow the pattern as peers:
 
 ```php
 // config/microservice.php
@@ -29,11 +29,9 @@ return [
 ];
 ```
 
-Peer URLs take precedence over discovery. `microservice:sync` includes peers automatically; leave them out of `SERVICE_MANIFEST_SERVICES`.
+`microservice:sync` includes peers automatically; leave them out of `SERVICE_MANIFEST_SERVICES`. A peer with an empty URL follows the pattern and is not synchronized.
 
-Peer URLs must use HTTP or HTTPS. Empty URLs are skipped. A peer cannot also appear in `manifest.services`.
-
-Manifest requests use the same signing credentials as other service requests. See [Security](security.md#how-peer-trust-works).
+Services answer `/microservice/manifest` without credentials. See [who may call a service](security.md#who-may-call-a-service).
 
 ## Syncing manifests
 
@@ -141,10 +139,6 @@ Apply [Idempotency](security.md#idempotency) on the services that handle writes.
 ],
 ```
 
-Forwarded host, scheme, port, and gateway URL headers let downstream services build client-facing links.
+The `X-Forwarded-*` headers let downstream services build links the client can follow. Services read them when Laravel's `trustProxies()` trusts the gateway.
 
 Connection headers and configured `proxy.strip_headers` are removed from responses. The default list removes downstream CORS headers.
-
-## Health & observability
-
-See [checking service health](health.md) for probes, reports, metrics, and custom dependency checks.

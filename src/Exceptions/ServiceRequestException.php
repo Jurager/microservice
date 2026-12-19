@@ -23,13 +23,12 @@ class ServiceRequestException extends HttpException
      */
     public function __construct(
         public readonly int $status,
-        string $message = '',
         public readonly array $body = [],
         public readonly ?string $service = null,
     ) {
         parent::__construct(
             self::statusFor($status),
-            $message ?: ($service !== null ? "Service [$service] request failed with status $status." : "Service request failed with status $status."),
+            $service !== null ? "Service [$service] request failed with status $status." : "Service request failed with status $status.",
         );
     }
 

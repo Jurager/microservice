@@ -68,7 +68,7 @@ class ResponseMemo
      */
     private function key(PendingServiceRequest $request): ?string
     {
-        if (! $request->shouldMemoize() || $request->getMultipart() !== null) {
+        if (! $request->shouldMemoize()) {
             return null;
         }
 

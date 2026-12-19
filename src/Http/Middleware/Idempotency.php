@@ -7,11 +7,9 @@ namespace Jurager\Microservice\Http\Middleware;
 use Closure;
 use Illuminate\Container\Attributes\Config;
 use Illuminate\Contracts\Cache\Lock;
-use Illuminate\Contracts\Cache\LockProvider;
 use Illuminate\Contracts\Cache\Repository as Cache;
 use Illuminate\Http\Request;
 use Illuminate\Support\Str;
-use Jurager\Microservice\Events\IdempotentRequestDetected;
 use Jurager\Microservice\Exceptions\DuplicateRequestException;
 use Jurager\Microservice\Exceptions\InvalidCacheStateException;
 use Jurager\Microservice\Exceptions\InvalidRequestIdException;
@@ -51,13 +49,13 @@ class Idempotency
         $requestId = (string) $request->header('X-Request-Id');
 
         if (! Str::isUuid($requestId)) {
-            throw new InvalidRequestIdException("X-Request-Id must be a valid UUID. Received: $requestId");
+            throw new InvalidRequestIdException($requestId);
         }
 
         $key = $this->key($request, $requestId);
 
         if (($cached = $this->cache->get($key)) !== null) {
-            return $this->replay($cached, $requestId, $request);
+            return $this->replay($cached);
         }
 
         $lock = $this->lock($key);
@@ -65,7 +63,7 @@ class Idempotency
         if (! $lock->get()) {
             // Another process is handling the same request — it may have finished meanwhile.
             if (($cached = $this->cache->get($key)) !== null) {
-                return $this->replay($cached, $requestId, $request);
+                return $this->replay($cached);
             }
 
             throw new DuplicateRequestException();
@@ -74,7 +72,7 @@ class Idempotency
         try {
             // The first holder may have stored its response between our read and the lock.
             if (($cached = $this->cache->get($key)) !== null) {
-                return $this->replay($cached, $requestId, $request);
+                return $this->replay($cached);
             }
 
             $response = $next($request);
@@ -103,13 +101,7 @@ class Idempotency
             throw new InvalidCacheStateException('Idempotency lock_timeout must be greater than 0.');
         }
 
-        $store = $this->cache->getStore();
-
-        if (! $store instanceof LockProvider) {
-            throw new InvalidCacheStateException('Idempotency requires a cache store that supports atomic locks.');
-        }
-
-        return $store->lock($key.':lock', $this->lockTimeout);
+        return $this->cache->lock($key.':lock', $this->lockTimeout);
     }
 
     protected function store(string $key, Response $response): void
@@ -136,22 +128,11 @@ class Idempotency
         ], $this->ttl);
     }
 
-    protected function replay(mixed $data, string $requestId, Request $request): Response
+    protected function replay(mixed $data): Response
     {
-        if (is_string($data)) {
-            $data = json_decode($data, true);
-        }
-
         if (! is_array($data) || ! isset($data['status']) || ! is_string($data['content'] ?? null)) {
             throw new InvalidCacheStateException();
         }
-
-        IdempotentRequestDetected::dispatch(
-            $requestId,
-            $request->method(),
-            $request->path(),
-            $data['status'],
-        );
 
         return response($data['content'], $data['status'])
             ->withHeaders($data['headers'] ?? [])

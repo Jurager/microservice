@@ -9,16 +9,9 @@ use Throwable;
 
 class ServiceUnavailableException extends HttpException
 {
-    public function __construct(
-        public readonly string $service,
-        string $message = '',
-        ?Throwable $previous = null,
-    ) {
-        parent::__construct(
-            502,
-            $message ?: "Service [$service] is unavailable: all instances failed.",
-            $previous,
-        );
+    public function __construct(public readonly string $service, ?Throwable $previous = null)
+    {
+        parent::__construct(502, "Service [$service] is unavailable.", $previous);
     }
 
     /** @return array{upstream_service: string, http_status: int} */

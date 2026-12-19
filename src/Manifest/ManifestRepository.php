@@ -22,12 +22,9 @@ class ManifestRepository
     private const string INDEX = 'microservice:manifests';
 
     /**
-     * Changes whenever a manifest is stored or removed.
+     * Changes whenever a manifest is stored.
      */
     private const string VERSION = 'microservice:manifests:version';
-
-    /** @var array<string, string> Compiled URI patterns of resolve(), by pattern — so never stale. */
-    private array $patterns = [];
 
     /** @param  int  $ttl  Seconds a stored manifest lives; zero keeps it until it is replaced. */
     public function __construct(
@@ -41,7 +38,7 @@ class ManifestRepository
      */
     public function get(string $service): ?array
     {
-        return self::decode($this->cache->get(self::PREFIX.$service));
+        return $this->cache->get(self::PREFIX.$service);
     }
 
     public function has(string $service): bool
@@ -66,9 +63,7 @@ class ManifestRepository
 
         $manifests = [];
 
-        foreach ($stored as $raw) {
-            $manifest = self::decode($raw);
-
+        foreach ($stored as $manifest) {
             if (isset($manifest['service'])) {
                 $manifests[$manifest['service']] = $manifest;
             }
@@ -80,29 +75,6 @@ class ManifestRepository
     }
 
     /**
-     * Every route of every stored manifest.
-     *
-     * @return list<array{service: string, methods: list<string>, uri: string, name: string|null}>
-     */
-    public function routes(): array
-    {
-        $routes = [];
-
-        foreach ($this->all() as $manifest) {
-            foreach ($manifest['routes'] ?? [] as $route) {
-                $routes[] = [
-                    'service' => $manifest['service'],
-                    'methods' => $route['methods'],
-                    'uri' => $route['uri'],
-                    'name' => $route['name'] ?? null,
-                ];
-            }
-        }
-
-        return $routes;
-    }
-
-    /**
      * The current version of the stored manifests.
      */
     public function version(): ?string
@@ -110,25 +82,6 @@ class ManifestRepository
         $version = $this->cache->get(self::VERSION);
 
         return is_string($version) ? $version : null;
-    }
-
-    /**
-     * The service and route entry answering a method and URI, if any.
-     */
-    public function resolve(string $method, string $uri): ?array
-    {
-        $method = strtoupper($method);
-        $uri = '/'.ltrim($uri, '/');
-
-        foreach ($this->all() as $manifest) {
-            foreach ($manifest['routes'] ?? [] as $route) {
-                if (in_array($method, $route['methods'], true) && $this->matches($route['uri'], $uri)) {
-                    return ['service' => $manifest['service'], ...$route];
-                }
-            }
-        }
-
-        return null;
     }
 
     /**
@@ -167,37 +120,23 @@ class ManifestRepository
         }
     }
 
-    public function remove(string $service): void
-    {
-        $this->cache->forget(self::PREFIX.$service);
-
-        $this->updateIndex(static fn (array $services): array => array_values(array_diff($services, [$service])));
-
-        $this->renewVersion();
-    }
-
     private function renewVersion(): void
     {
         $this->cache->forever(self::VERSION, (string) Str::uuid());
     }
 
+    /**
+     * List the service among those with a manifest, unless it already is.
+     */
     private function addToIndex(string $service): bool
     {
-        return $this->updateIndex(static fn (array $services): array => in_array($service, $services, true) ? $services : [...$services, $service]);
-    }
-
-    /** @param  callable(list<string>): list<string>  $change */
-    private function updateIndex(callable $change): bool
-    {
-        $services = $this->cache->get(self::INDEX, []);
-
-        if ($change($services) === $services) {
+        if (in_array($service, $this->cache->get(self::INDEX, []), true)) {
             return false;
         }
 
         try {
-            $this->cache->lock(self::INDEX.'_lock', 10)->block(5, function () use ($change): void {
-                $this->cache->put(self::INDEX, $change($this->cache->get(self::INDEX, [])));
+            $this->cache->lock(self::INDEX.'_lock', 10)->block(5, function () use ($service): void {
+                $this->cache->put(self::INDEX, array_values(array_unique([...$this->cache->get(self::INDEX, []), $service])));
             });
         } catch (LockTimeoutException) {
             // The manifest itself is stored; the index catches up on the next sync.
@@ -210,30 +149,5 @@ class ManifestRepository
     private function lifetime(): ?int
     {
         return $this->ttl > 0 ? $this->ttl : null;
-    }
-
-    private function matches(string $pattern, string $uri): bool
-    {
-        if ($pattern === $uri) {
-            return true;
-        }
-
-        $this->patterns[$pattern] ??= '#^'.preg_replace('/\\\\\{[^}]+\\\\\}/', '[^/]+', preg_quote($pattern, '#')).'$#';
-
-        return preg_match($this->patterns[$pattern], $uri) === 1;
-    }
-
-    /**
-     * A manifest as stored — an array, or JSON written by an earlier release.
-     */
-    private static function decode(mixed $raw): ?array
-    {
-        if (is_array($raw)) {
-            return $raw;
-        }
-
-        $decoded = is_string($raw) && $raw !== '' ? json_decode($raw, true) : null;
-
-        return is_array($decoded) ? $decoded : null;
     }
 }

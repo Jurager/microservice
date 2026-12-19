@@ -6,14 +6,12 @@ namespace Jurager\Microservice\Testing;
 
 use Closure;
 use GuzzleHttp\Promise\Create;
-use GuzzleHttp\Promise\PromiseInterface;
 use Illuminate\Http\Client\Factory as Http;
 use Illuminate\Http\Client\Request;
 use Illuminate\Http\Client\Response;
 use Illuminate\Http\Client\ResponseSequence;
 use Illuminate\Support\Str;
 use Jurager\Microservice\Client\ServiceClient;
-use Jurager\Microservice\Client\ServiceDiscovery;
 use PHPUnit\Framework\Assert;
 use Psr\Http\Message\ResponseInterface;
 use Throwable;
@@ -31,7 +29,7 @@ final class FakeServices
 
     public function __construct(
         private readonly Http $http,
-        private readonly ServiceDiscovery $discovery,
+        private readonly ServiceClient $client,
     ) {
     }
 
@@ -44,7 +42,7 @@ final class FakeServices
     public function fake(string $service, array $responses): self
     {
         if (! isset($this->sequences[$service])) {
-            $this->discovery->usePeer($service, "http://$service.test");
+            $this->client->usePeer($service, "http://$service.test");
             $this->sequences[$service] = $this->http->sequence();
             $this->http->fake(["$service.test/*" => fn (Request $request) => $this->respond($service, $request)]);
         }
@@ -57,7 +55,7 @@ final class FakeServices
             $this->routes[$service] = [$responses, ...($this->routes[$service] ?? [])];
         }
 
-        app(ServiceClient::class)->forgetMemo($service);
+        $this->client->forgetMemo($service);
 
         return $this;
     }
@@ -135,7 +133,6 @@ final class FakeServices
             $response instanceof Response => Create::promiseFor($response->toPsrResponse()),
             is_array($response) || is_string($response) => Http::response($response),
             is_int($response) => Http::response(status: $response),
-            $response instanceof PromiseInterface, $response instanceof Closure => $response,
             default => $response,
         };
     }

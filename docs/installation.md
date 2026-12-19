@@ -31,18 +31,23 @@ Leave this unset to use Laravel's default store. Local stores such as `file` are
 
 ### Required variables
 
-Give every service a unique, stable name and its own signing credentials:
+Give every service a unique, stable name:
 
 ```env
 SERVICE_NAME=catalog
-SERVICE_PRIVATE_KEY=base64-private-key
-SERVICE_CERTIFICATE=base64-certificate
-SERVICE_CA_PUBLIC_KEY=base64-ca-public-key
 ```
 
-Follow [setting up signing credentials](certificates.md) to generate these values. The CA public key is the same on every service.
+### Service URLs
 
-Signing is enabled by default. Only use `SERVICE_SIGNING_ENABLED=false` for local development; it accepts incoming requests and events without verification. In `production` the flag is ignored and signing stays on.
+Services are reached at a URL with their name in it, `http://{service}` by default:
+
+```env
+SERVICE_DISCOVERY_PATTERN=http://{service}:8000
+```
+
+In Kubernetes this is the DNS name of the service, such as `http://{service}.shop.svc.cluster.local`. Add a service with a URL of its own to the [peers](gateway.md#peers).
+
+`SERVICE_TIMEOUT` (default `30`) and `SERVICE_CONNECT_TIMEOUT` (default `5`) limit a request, in seconds.
 
 ### Middleware
 
@@ -57,15 +62,14 @@ use Jurager\Microservice\Http\Middleware\LogContext;
 })
 ```
 
-Behind a proxy, configure Laravel's `trustProxies()` with your proxy addresses. Protect service routes with [TrustPeer](security.md#trust-peer).
+Behind a proxy, configure Laravel's `trustProxies()` with your proxy addresses.
 
 ### Gateway configuration
 
-A gateway also needs the service names and their URL pattern:
+A gateway also needs the names of the services behind it:
 
 ```env
 SERVICE_MANIFEST_SERVICES=catalog,orders
-SERVICE_DISCOVERY_PATTERN=http://{service}:8000
 ```
 
 Continue with [registering gateway routes](gateway.md#registering-routes).
@@ -76,15 +80,12 @@ Continue with [registering gateway routes](gateway.md#registering-routes).
 php artisan about
 ```
 
-The Microservice section reports signing, cache, and message bus configuration.
+The Microservice section reports service URL, cache, and message bus configuration.
 
 ## Configuration reference
 
 Settings and defaults live in the [configuration file](https://github.com/Jurager/microservice/blob/main/config/microservice.php). These guides show how to use them:
 
-- [Signing credentials](certificates.md)
-- [Retries and circuit breaker](resilience.md)
-- [Gateway discovery and manifests](gateway.md)
+- [Gateway and manifests](gateway.md)
 - [Idempotency](security.md#idempotency)
-- [Health endpoints](health.md)
 - [Message bus](message-bus.md#configuration)

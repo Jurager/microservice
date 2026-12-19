@@ -153,7 +153,7 @@ class GatewayTest extends TestCase
         ])]);
 
         Gateway::routes(fn ($r) => $r->service('pim')
-            ->get('/api/products', [GatewayFakeController::class, 'index']));
+            ->get('api/products', [GatewayFakeController::class, 'index']));
 
         $route = $this->findRouteByUri('pim/api/products', 'GET');
         $this->assertNotNull($route);
@@ -441,7 +441,9 @@ class GatewayTest extends TestCase
         $manifests->shouldReceive('version')->once()->andReturn('first');
         $manifests->shouldReceive('all')->once()->andReturn(['pim' => $this->pimManifest()]);
 
-        Gateway::routes(manifests: $manifests);
+        $this->app->instance(ManifestRepository::class, $manifests);
+
+        Gateway::routes();
 
         $manifests->shouldReceive('version')->andThrow(new RuntimeException('Connection refused'));
 
@@ -460,7 +462,9 @@ class GatewayTest extends TestCase
         $manifests = Mockery::mock(ManifestRepository::class);
         $manifests->shouldReceive('version')->once()->andThrow(new RuntimeException('Connection refused'));
 
-        Gateway::routes(manifests: $manifests);
+        $this->app->instance(ManifestRepository::class, $manifests);
+
+        Gateway::routes();
 
         $this->assertNull($this->findRouteByUri('pim/api/products'));
 

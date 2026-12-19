@@ -62,7 +62,7 @@ class ProxyController extends Controller
             }
         }
 
-        // A failure of the service itself, or of the trust between services, is not the client's to see.
+        // A failure of the service itself is not the client's to see.
         if (ServiceRequestException::statusFor($response->status()) !== $response->status()) {
             throw new ServiceRequestException($response->status(), service: $service);
         }
@@ -81,7 +81,6 @@ class ProxyController extends Controller
             'X-Forwarded-Host' => $request->getHttpHost(),
             'X-Forwarded-Proto' => $request->getScheme(),
             'X-Forwarded-Port' => (string) $request->getPort(),
-            'X-Gateway-Base-Url' => $request->url(),
         ];
 
         $prefix = (string) ($request->route()->getAction('_service_prefix') ?? '');

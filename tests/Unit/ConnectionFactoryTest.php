@@ -33,9 +33,4 @@ class ConnectionFactoryTest extends TestCase
         $this->assertTrue($config->getSslVerify());
         $this->assertFalse($config->getSslVerifyName());
     }
-
-    public function test_a_probe_may_shorten_the_io_timeout(): void
-    {
-        $this->assertSame(10.0, (new ConnectionFactory())->connectionConfig(readWriteTimeout: 10)->getReadTimeout());
-    }
 }

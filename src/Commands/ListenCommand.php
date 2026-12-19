@@ -13,8 +13,6 @@ use Jurager\Microservice\Bus\MessageBus;
 use Jurager\Microservice\Bus\Worker;
 use Jurager\Microservice\Bus\WorkerFailedException;
 use Jurager\Microservice\Bus\WorkerOptions;
-use Jurager\Microservice\Signing\Signer;
-use Throwable;
 
 #[Signature('microservice:listen
              {--memory=128 : Memory limit in MB; the worker stops when exceeded}
@@ -26,19 +24,10 @@ use Throwable;
 #[Description('Listen for inter-service events from RabbitMQ.')]
 class ListenCommand extends Command
 {
-    public function handle(MessageBus $bus, HandlerDiscovery $discovery, Worker $worker, Signer $signer): void
+    public function handle(MessageBus $bus, HandlerDiscovery $discovery, Worker $worker): void
     {
         if (! $bus->enabled()) {
             $this->fail('MessageBus is disabled (config: microservice.bus.enabled).');
-        }
-
-        if ($signer->enabled()) {
-            try {
-                $signer->assertConfigured();
-            } catch (Throwable $e) {
-                // Nothing could be verified, so refuse to start rather than reject every message.
-                $this->fail($e->getMessage());
-            }
         }
 
         $classes = $discovery->discover();

@@ -3,7 +3,7 @@ title: Microservice
 weight: 1
 ---
 
-This package lets Laravel services communicate over HTTP and RabbitMQ. You can send signed requests, expose service routes through a gateway, and publish events.
+This package lets Laravel services communicate over HTTP and RabbitMQ. You can send requests, expose service routes through a gateway, and publish events.
 
 ```php
 use Jurager\Microservice\Facades\Microservice;
@@ -15,22 +15,20 @@ $response = Microservice::service('catalog')->get('/v1/products')->send();
 
 You need PHP 8.4, Laravel 13.37 or higher, and a shared cache with atomic locks. RabbitMQ is needed only for events.
 
-Start with [installation](installation.md) and [signing credentials](certificates.md).
+Start with [installation](installation.md). The package leaves access to services, their addresses, restarts and health checks to the platform they run on, such as Kubernetes: read [who may call a service](security.md) first.
 
 ## HTTP requests
 
 - [Sending requests](client.md)
 - [Reading service responses](responses.md)
 - [Fetching in batches](batching.md)
-- [Retries and circuit breaker](resilience.md)
 - [Testing service requests](testing.md)
+- [Exchanging data without JSON](bridge.md)
 
 ## Serving requests
 
-- [Verifying requests and preventing duplicates](security.md)
-- [JSON:API pagination](pagination.md)
+- [Restricting access and preventing duplicates](security.md)
 - [Setting up a gateway](gateway.md)
-- [Checking service health](health.md)
 
 ## Events
 
@@ -42,4 +40,4 @@ Start with [installation](installation.md) and [signing credentials](certificate
 
 - [Reading service logs](logs.md)
 
-See the [changelog](../CHANGELOG.md) for upgrade notes.
+Moving from 1.x? See the [upgrade guide](upgrade.md).

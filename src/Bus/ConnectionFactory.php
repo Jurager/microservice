@@ -14,29 +14,25 @@ use PhpAmqpLib\Connection\AMQPConnectionFactory;
  */
 class ConnectionFactory
 {
-    /** @param  array<string, mixed>  $config  Host, port, credentials, vhost, heartbeat, timeouts and TLS options. */
+    /** @param  array<string, mixed>  $config  Host, port, credentials, vhost, heartbeat, connection timeout and TLS options. */
     public function __construct(
         #[Config('microservice.bus.connection', [])] private readonly array $config = [],
     ) {
     }
 
-    /**
-     * @param  int|null  $heartbeat  Overrides the configured heartbeat.
-     * @param  float|null  $readWriteTimeout  Overrides the I/O timeout, derived from the heartbeat by default.
-     */
-    public function make(?int $heartbeat = null, ?float $readWriteTimeout = null): AbstractConnection
+    public function make(): AbstractConnection
     {
-        return AMQPConnectionFactory::create($this->connectionConfig($heartbeat, $readWriteTimeout));
+        return AMQPConnectionFactory::create($this->connectionConfig());
     }
 
     /**
      * The php-amqplib configuration a connection is opened with.
      */
-    public function connectionConfig(?int $heartbeat = null, ?float $readWriteTimeout = null): AMQPConnectionConfig
+    public function connectionConfig(): AMQPConnectionConfig
     {
         $settings = $this->config;
-        $heartbeat ??= (int) ($settings['heartbeat'] ?? 60);
-        $timeout = $readWriteTimeout ?? (float) ($settings['read_write_timeout'] ?? $heartbeat * 2 + 10);
+        $heartbeat = (int) ($settings['heartbeat'] ?? 60);
+        $timeout = $heartbeat * 2 + 10;
 
         $config = new AMQPConnectionConfig();
         $config->setHost((string) ($settings['host'] ?? '127.0.0.1'));
@@ -48,7 +44,7 @@ class ConnectionFactory
         $config->setReadTimeout($timeout);
         $config->setWriteTimeout($timeout);
         $config->setHeartbeat($heartbeat);
-        $config->setKeepalive((bool) ($settings['keepalive'] ?? true));
+        $config->setKeepalive(true);
 
         if (! empty($settings['secure'])) {
             $tls = (array) ($settings['ssl'] ?? []);

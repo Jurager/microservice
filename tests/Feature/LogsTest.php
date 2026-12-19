@@ -21,7 +21,6 @@ use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Facades\Event;
 use Illuminate\Support\Facades\Http;
 use Illuminate\Support\Facades\Log;
-use Illuminate\Testing\TestResponse;
 use Jurager\Microservice\Client\ServiceClient;
 use Jurager\Microservice\Events\MessageHandled;
 use Jurager\Microservice\Events\MessagePublished;
@@ -32,7 +31,6 @@ use Jurager\Microservice\Logs\LogStore;
 use Jurager\Microservice\Logs\LogType;
 use Jurager\Microservice\Logs\Recorder;
 use Jurager\Microservice\Logs\ServiceLogs;
-use Jurager\Microservice\Signing\Signer;
 use Jurager\Microservice\Tests\Fakes\ArrayRedis;
 use Jurager\Microservice\Tests\TestCase;
 use Mockery;
@@ -83,19 +81,6 @@ class LogsTest extends TestCase
         $job->shouldReceive('payload')->andReturn([]);
 
         return $job;
-    }
-
-    private function signedGet(string $target): TestResponse
-    {
-        $signer = $this->app->make(Signer::class);
-        $timestamp = (string) time();
-
-        return $this->get($target, [
-            'X-Timestamp' => $timestamp,
-            'X-Signature' => $signer->sign('GET', $target, $timestamp),
-            'X-Service-Name' => 'test-service',
-            'X-Service-Cert' => $signer->certificate(),
-        ]);
     }
 
     public function test_the_application_log_is_kept_with_its_context_and_origin(): void
@@ -173,7 +158,7 @@ class LogsTest extends TestCase
 
     public function test_calls_to_other_services_are_kept_and_other_requests_are_not(): void
     {
-        config(['microservice.discovery.pattern' => 'http://{service}:8000']);
+        config(['microservice.url' => 'http://{service}:8000']);
 
         Http::fake(['oms:8000/*' => Http::response(['data' => []]), 'example.com/*' => Http::response('ok')]);
 
@@ -220,16 +205,12 @@ class LogsTest extends TestCase
         Log::warning('Stock is low');
         Log::error('Payment declined');
 
-        $this->signedGet('/microservice/logs?type=laravel&level=error')
+        $this->get('/microservice/logs?type=laravel&level=error')
             ->assertOk()
             ->assertJsonCount(1, 'entries')
             ->assertJsonPath('entries.0.message', 'Payment declined')
             ->assertJsonPath('entries.0.component', 'app')
             ->assertJsonPath('more', false);
-
-        $this->app['config']->set('microservice.signing.enabled', true);
-
-        $this->get('/microservice/logs')->assertStatus(401);
     }
 
     public function test_the_records_of_this_service_are_read_here_and_of_others_through_their_route(): void

@@ -19,7 +19,9 @@ final class WorkerHeartbeat
 {
     private int $beatAt = 0;
 
-    public function __construct(private readonly string $path) {}
+    public function __construct(private readonly string $path)
+    {
+    }
 
     /**
      * Touch the file before each poll of the queue and when a job starts.

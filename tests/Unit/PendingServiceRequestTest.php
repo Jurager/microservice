@@ -228,16 +228,6 @@ class PendingServiceRequestTest extends TestCase
         }
     }
 
-    public function test_without_errors_leaves_the_upstream_errors_out(): void
-    {
-        try {
-            (new PendingServiceRequest(self::client(self::response(422, ['message' => 'x'])), 'oms'))->get('/api/orders')->withoutErrors()->send();
-            $this->fail('Expected ServiceRequestException');
-        } catch (ServiceRequestException $e) {
-            $this->assertSame([], $e->body);
-        }
-    }
-
     public function test_without_throwing_returns_a_failed_response(): void
     {
         $response = (new PendingServiceRequest(self::client(self::response(404)), 'pim'))->get('/v1/currencies/1')->withoutThrowing()->send();

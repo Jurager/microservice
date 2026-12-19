@@ -23,7 +23,7 @@ Logs are on unless `APP_ENV` is `testing`. Set `SERVICE_LOGS_ENABLED=false` to t
 
 ## Reading records
 
-Read the records of any service with `ServiceLogs`. Records of this service come from its store, others through their `/microservice/logs`, which accepts signed requests from peers:
+Read the records of any service with `ServiceLogs`. Records of this service come from its store, others through their `/microservice/logs`, which [only services should reach](security.md#who-may-call-a-service):
 
 ```php
 use Jurager\Microservice\Logs\LogQuery;
