@@ -116,7 +116,8 @@ class ManifestBuilderTest extends TestCase
                 $callback();
 
                 return true;
-            });
+            })
+            ->andReturn(true);
 
         $this->cache->shouldReceive('forever')
             ->once()
@@ -135,7 +136,7 @@ class ManifestBuilderTest extends TestCase
 
         $this->cache->shouldReceive('get')->with('microservice:manifests', [])->andReturn([]);
         $this->cache->shouldReceive('lock')->once()->andReturn($lock = Mockery::mock());
-        $lock->shouldReceive('block')->once();
+        $lock->shouldReceive('block')->once()->andReturn(true);
         $this->cache->shouldReceive('forever')->once();
 
         $this->repository()->store(['service' => 'pim', 'routes' => []]);
@@ -151,7 +152,7 @@ class ManifestBuilderTest extends TestCase
 
         $this->cache->shouldReceive('get')->with('microservice:manifests', [])->andReturn([]);
         $this->cache->shouldReceive('lock')->once()->andReturn($lock = Mockery::mock());
-        $lock->shouldReceive('block')->once();
+        $lock->shouldReceive('block')->once()->andReturn(true);
         $this->cache->shouldReceive('forever')->once();
 
         $this->repository()->store(['service' => 'pim', 'routes' => []]);

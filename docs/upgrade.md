@@ -45,3 +45,7 @@ Remove the `TrustPeer` middleware from your routes, and `SERVICE_PRIVATE_KEY`, `
 | `Http\Middleware\JsonApiPagination`                         | The same class of [jurager/filterable](https://github.com/jurager/filterable): `Jurager\Filterable\Http\Middleware\JsonApiPagination` |
 
 Install the [bridge](bridge.md) extension on every service to exchange frames instead of JSON.
+
+### Error log
+
+The package no longer decides which exceptions your application reports. [Log server failures](client.md#error-handling) yourself, or a failing service leaves no trace in the log.

@@ -12,7 +12,6 @@ use Illuminate\Contracts\Foundation\Application;
 use Illuminate\Contracts\Routing\ResponseFactory as ResponseFactoryContract;
 use Illuminate\Contracts\View\Factory as ViewFactory;
 use Illuminate\Foundation\Console\AboutCommand;
-use Illuminate\Foundation\Exceptions\Handler;
 use Illuminate\Routing\Events\Routing;
 use Illuminate\Support\ServiceProvider;
 use Jurager\Microservice\Bus\Connection;
@@ -37,8 +36,6 @@ use Jurager\Microservice\Manifest\ManifestRepository;
 use Jurager\Microservice\Queue\WorkerHeartbeat;
 use Jurager\Microservice\Tracing\RequestTiming;
 use RuntimeException;
-use Symfony\Component\HttpKernel\Exception\HttpException;
-use Symfony\Component\HttpKernel\Exception\HttpExceptionInterface;
 use Throwable;
 
 class MicroserviceServiceProvider extends ServiceProvider
@@ -49,7 +46,6 @@ class MicroserviceServiceProvider extends ServiceProvider
     public function register(): void
     {
         $this->mergeConfigFrom(__DIR__.'/../config/microservice.php', 'microservice');
-        $this->configureExceptions();
 
         $this->registerCacheStore();
 
@@ -167,18 +163,6 @@ class MicroserviceServiceProvider extends ServiceProvider
         } catch (Throwable $e) {
             return '<fg=red;options=bold>'.$e->getMessage().'</>';
         }
-    }
-
-    /**
-     * Report server failures only.
-     */
-    private function configureExceptions(): void
-    {
-        $this->callAfterResolving(Handler::class, function (Handler $handler): void {
-            $handler->stopIgnoring(HttpException::class);
-            $handler->dontReportWhen(static fn (Throwable $exception): bool => $exception instanceof HttpExceptionInterface
-                && $exception->getStatusCode() < 500);
-        });
     }
 
     /**

@@ -8,7 +8,7 @@ use Jurager\Microservice\Exceptions\ServiceRequestException;
 use Jurager\Microservice\Tests\TestCase;
 use PHPUnit\Framework\Attributes\TestWith;
 
-class ServiceRequestExceptionRenderingTest extends TestCase
+class ServiceRequestExceptionTest extends TestCase
 {
     private const array BODY = ['message' => 'The name is taken.', 'errors' => ['name' => ['The name is taken.']], 'product_id' => 42];
 
@@ -32,5 +32,13 @@ class ServiceRequestExceptionRenderingTest extends TestCase
             ->assertStatus(502)
             ->assertJsonPath('message', "Service [pim] request failed with status {$status}.")
             ->assertDontSee('The name is taken.');
+    }
+
+    public function test_the_log_context_names_the_service_and_its_status(): void
+    {
+        $this->assertSame(
+            ['upstream_service' => 'pim', 'upstream_status' => 500, 'http_status' => 502],
+            (new ServiceRequestException(500, service: 'pim'))->context(),
+        );
     }
 }

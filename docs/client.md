@@ -147,6 +147,19 @@ try {
 
 When you let the exception through, your client gets the same status and body for a `4xx` answer, except `401` and `407`. Those statuses and `5xx` answers become `502` with the answer of the service hidden. Transport failures also become `502`.
 
+Laravel does not log HTTP exceptions, so neither failure gets into the log by default. Log server failures, and leave out refusals, in `bootstrap/app.php`:
+
+```php
+use Symfony\Component\HttpKernel\Exception\HttpException;
+
+->withExceptions(function (Exceptions $exceptions): void {
+    $exceptions->stopIgnoring(HttpException::class);
+    $exceptions->dontReportWhen(fn (Throwable $e): bool => $e instanceof HttpException && $e->getStatusCode() < 500);
+})
+```
+
+The log context then names the service and its status: `upstream_service`, `upstream_status`.
+
 ### Error format
 
 Laravel renders the exceptions of your application, the package does not change their format. An API has no pages to show, so let Laravel answer every request with JSON in `bootstrap/app.php`:
