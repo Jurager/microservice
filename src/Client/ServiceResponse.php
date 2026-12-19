@@ -11,49 +11,57 @@ use Jurager\Microservice\Http\BridgeResponse;
 use Override;
 
 /**
- * The response of another service.
+ * Wrap an upstream HTTP response and expose Bridge frames as JSON.
  */
 class ServiceResponse extends Response
 {
-    /**
-     * Upstream headers describing the connection rather than the response.
-     */
     private const array HOP_BY_HOP = ['transfer-encoding', 'connection', 'keep-alive'];
 
     protected string $service = '';
 
-    /** The frame of the bridge extension the body came in, if it did. */
     private ?string $frame = null;
 
-    /** The body of a frame as JSON. */
-    private ?string $text = null;
+    private ?string $jsonBody = null;
 
-    /**
-     * Wrap a response of Laravel's HTTP client.
-     */
     public static function from(Response $response, string $service = ''): static
     {
         $psr = $response->toPsrResponse();
-        $type = BridgeResponse::typeOfFrame($psr->getHeaderLine('Content-Type'));
+        $contentType = BridgeResponse::typeOfFrame($psr->getHeaderLine('Content-Type'));
+        $frame = null;
 
-        // The headers are those of the JSON the frame stands for, and its length is not known yet.
-        $wrapped = new static($type === null ? $psr : $psr->withHeader('Content-Type', $type)->withoutHeader('Content-Length'));
+        if ($contentType !== null) {
+            $frame = (string) $psr->getBody();
+
+            // The original length describes the binary frame, not the JSON body.
+            $psr = $psr
+                ->withHeader('Content-Type', $contentType)
+                ->withoutHeader('Content-Length');
+        }
+
+        $wrapped = new static($psr);
         $wrapped->transferStats = $response->transferStats;
         $wrapped->service = $service;
-        $wrapped->frame = $type === null ? null : (string) $psr->getBody();
+        $wrapped->frame = $frame;
 
         return $wrapped;
     }
 
     /**
-     * The body as JSON, be it sent as JSON or in a frame.
+     * Transcode the frame only when the JSON string is requested.
      */
     #[Override]
     public function body(): string
     {
-        return $this->frame === null ? parent::body() : $this->text ??= \Bridge\transcode($this->frame);
+        if ($this->frame === null) {
+            return parent::body();
+        }
+
+        return $this->jsonBody ??= \Bridge\transcode($this->frame);
     }
 
+    /**
+     * Decode frames directly without building an intermediate JSON string.
+     */
     #[Override]
     public function json($key = null, $default = null, $flags = null): mixed
     {
@@ -63,14 +71,14 @@ class ServiceResponse extends Response
 
         $this->decoded ??= \Bridge\decode($this->frame);
 
-        return $key === null ? $this->decoded : data_get($this->decoded, $key, $default);
+        if ($key === null) {
+            return $this->decoded;
+        }
+
+        return data_get($this->decoded, $key, $default);
     }
 
-    /**
-     * The records of the body as models with their relations.
-     *
-     * @return Collection<int, RemoteModel>
-     */
+    /** @return Collection<int, RemoteModel> */
     public function models(): Collection
     {
         return RemoteModel::fromDocument((array) $this->json(), $this->service);
@@ -81,21 +89,28 @@ class ServiceResponse extends Response
         return $this->models()->first();
     }
 
-    /**
-     * The response as one of this application's, with its status, body and headers.
-     */
     public function passthrough(): HttpResponse
+    {
+        $headers = $this->passthroughHeaders();
+
+        return response($this->body(), $this->status(), $headers);
+    }
+
+    /** @return array<string, string> */
+    private function passthroughHeaders(): array
     {
         $headers = [];
 
         foreach ($this->headers() as $name => $values) {
-            if (! in_array(strtolower($name), self::HOP_BY_HOP, true)) {
-                $headers[$name] = implode(', ', $values);
+            if (in_array(strtolower($name), self::HOP_BY_HOP, true)) {
+                continue;
             }
+
+            $headers[$name] = implode(', ', $values);
         }
 
         $headers['Content-Type'] ??= 'application/json';
 
-        return response($this->body(), $this->status(), $headers);
+        return $headers;
     }
 }
