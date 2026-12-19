@@ -39,7 +39,7 @@ class HealthControllerTest extends TestCase
             'base_url' => 'https://pim.test',
             'timeout' => 30,
             'synced_at' => $syncedAt,
-            'routes' => array_fill(0, $routes, ['method' => 'GET', 'uri' => '/api/x']),
+            'routes' => array_fill(0, $routes, ['methods' => ['GET'], 'uri' => '/api/x']),
         ]);
     }
 

@@ -92,7 +92,7 @@ class ManifestRepository
             foreach ($manifest['routes'] ?? [] as $route) {
                 $routes[] = [
                     'service' => $manifest['service'],
-                    'methods' => ManifestRoute::methods($route),
+                    'methods' => $route['methods'],
                     'uri' => $route['uri'],
                     'name' => $route['name'] ?? null,
                 ];
@@ -122,7 +122,7 @@ class ManifestRepository
 
         foreach ($this->all() as $manifest) {
             foreach ($manifest['routes'] ?? [] as $route) {
-                if (in_array($method, ManifestRoute::methods($route), true) && $this->matches($route['uri'], $uri)) {
+                if (in_array($method, $route['methods'], true) && $this->matches($route['uri'], $uri)) {
                     return ['service' => $manifest['service'], ...$route];
                 }
             }

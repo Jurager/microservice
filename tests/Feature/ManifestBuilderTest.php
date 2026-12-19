@@ -91,7 +91,7 @@ class ManifestBuilderTest extends TestCase
     {
         $manifest = [
             'service' => 'pim',
-            'routes' => [['method' => 'GET', 'uri' => '/api/products']],
+            'routes' => [['methods' => ['GET'], 'uri' => '/api/products']],
             'timestamp' => now()->toIso8601String(),
         ];
 

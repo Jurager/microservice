@@ -28,7 +28,7 @@ class GatewayTest extends TestCase
     private function storePimRoutes(array $routes): void
     {
         $this->app->make(ManifestRepository::class)->store($this->pimManifest(array_map(
-            static fn (string $name, string $uri): array => ['method' => 'GET', 'uri' => $uri, 'name' => $name],
+            static fn (string $name, string $uri): array => ['methods' => ['GET'], 'uri' => $uri, 'name' => $name],
             array_keys($routes),
             $routes,
         )));
@@ -39,8 +39,8 @@ class GatewayTest extends TestCase
         return [
             'service' => 'pim',
             'routes' => $routes ?: [
-                ['method' => 'GET', 'uri' => '/api/products', 'name' => 'products.index'],
-                ['method' => 'POST', 'uri' => '/api/products', 'name' => 'products.store'],
+                ['methods' => ['GET'], 'uri' => '/api/products', 'name' => 'products.index'],
+                ['methods' => ['POST'], 'uri' => '/api/products', 'name' => 'products.store'],
             ],
         ];
     }
@@ -73,7 +73,7 @@ class GatewayTest extends TestCase
             'oms' => [
                 'service' => 'oms',
                 'routes' => [
-                    ['method' => 'GET', 'uri' => '/api/orders', 'name' => 'orders.index'],
+                    ['methods' => ['GET'], 'uri' => '/api/orders', 'name' => 'orders.index'],
                 ],
             ],
         ]);
@@ -101,7 +101,7 @@ class GatewayTest extends TestCase
             'service' => 'pim',
             'routes' => [
                 [
-                    'method' => 'GET',
+                    'methods' => ['GET'],
                     'uri' => '/api/products',
                     'name' => 'products.index',
                     'permissions' => ['products.view'],
@@ -126,7 +126,7 @@ class GatewayTest extends TestCase
         $this->mockManifests(['pim' => [
             'service' => 'pim',
             'routes' => [[
-                'method' => 'POST',
+                'methods' => ['POST'],
                 'uri' => '/v1/products',
                 'name' => 'products.store',
                 'middleware' => [],
@@ -149,7 +149,7 @@ class GatewayTest extends TestCase
     public function test_routes_applies_controller_override(): void
     {
         $this->mockManifests(['pim' => $this->pimManifest([
-            ['method' => 'GET', 'uri' => '/api/products', 'name' => 'products.index'],
+            ['methods' => ['GET'], 'uri' => '/api/products', 'name' => 'products.index'],
         ])]);
 
         Gateway::routes(fn ($r) => $r->service('pim')
@@ -164,7 +164,7 @@ class GatewayTest extends TestCase
     public function test_routes_uses_custom_default_controller(): void
     {
         $this->mockManifests(['pim' => $this->pimManifest([
-            ['method' => 'GET', 'uri' => '/api/products', 'name' => 'products.index'],
+            ['methods' => ['GET'], 'uri' => '/api/products', 'name' => 'products.index'],
         ])]);
 
         Gateway::routes(controller: GatewayFakeController::class);
@@ -178,7 +178,7 @@ class GatewayTest extends TestCase
     public function test_routes_registers_named_routes(): void
     {
         $this->mockManifests(['pim' => $this->pimManifest([
-            ['method' => 'GET', 'uri' => '/api/products', 'name' => 'products.index'],
+            ['methods' => ['GET'], 'uri' => '/api/products', 'name' => 'products.index'],
         ])]);
 
         Gateway::routes();
@@ -194,8 +194,8 @@ class GatewayTest extends TestCase
     public function test_routes_applies_combined_service_and_route_middleware(): void
     {
         $this->mockManifests(['pim' => $this->pimManifest([
-            ['method' => 'GET', 'uri' => '/api/products', 'name' => 'products.index'],
-            ['method' => 'POST', 'uri' => '/api/products', 'name' => 'products.store'],
+            ['methods' => ['GET'], 'uri' => '/api/products', 'name' => 'products.index'],
+            ['methods' => ['POST'], 'uri' => '/api/products', 'name' => 'products.store'],
         ])]);
 
         Gateway::routes(
@@ -315,36 +315,13 @@ class GatewayTest extends TestCase
         $this->assertSame('oms.attributes.index', $get->getName());
     }
 
-    public function test_routes_merges_legacy_entries_split_per_method(): void
-    {
-        $this->mockManifests(['oms' => [
-            'service' => 'oms',
-            'routes' => [
-                ['method' => 'GET', 'uri' => '/v1/attributes', 'name' => 'attributes.index'],
-                ['method' => 'POST', 'uri' => '/v1/attributes', 'name' => 'attributes.index'],
-            ],
-        ]]);
-
-        Gateway::routes();
-
-        $get = $this->findRouteByUri('oms/v1/attributes', 'GET');
-        $post = $this->findRouteByUri('oms/v1/attributes', 'POST');
-
-        $this->assertSame($get, $post);
-        $this->assertSame('oms.attributes.index', $get->getName());
-
-        Route::getRoutes()->refreshNameLookups();
-
-        $this->assertNotNull(Route::getRoutes()->toSymfonyRouteCollection());
-    }
-
     public function test_routes_keeps_same_named_entries_with_different_metadata_serializable(): void
     {
         $this->mockManifests(['oms' => [
             'service' => 'oms',
             'routes' => [
-                ['method' => 'GET', 'uri' => '/v1/attributes', 'name' => 'attributes.index', 'permissions' => ['read']],
-                ['method' => 'POST', 'uri' => '/v1/attributes', 'name' => 'attributes.index', 'permissions' => ['write']],
+                ['methods' => ['GET'], 'uri' => '/v1/attributes', 'name' => 'attributes.index', 'permissions' => ['read']],
+                ['methods' => ['POST'], 'uri' => '/v1/attributes', 'name' => 'attributes.index', 'permissions' => ['write']],
             ],
         ]]);
 
@@ -363,29 +340,12 @@ class GatewayTest extends TestCase
         $this->assertSame(['write'], $this->findRouteByUri('oms/v1/attributes', 'POST')->getAction('metadata.permissions'));
     }
 
-    public function test_routes_supports_legacy_single_method_manifests(): void
-    {
-        $this->mockManifests(['pim' => [
-            'service' => 'pim',
-            'routes' => [
-                ['method' => 'GET', 'uri' => '/api/products', 'name' => 'products.index'],
-            ],
-        ]]);
-
-        Gateway::routes();
-
-        $route = $this->findRouteByUri('pim/api/products', 'GET');
-
-        $this->assertNotNull($route);
-        $this->assertSame('pim.products.index', $route->getName());
-    }
-
     public function test_routes_skips_empty_name(): void
     {
         $this->mockManifests(['pim' => [
             'service' => 'pim',
             'routes' => [
-                ['method' => 'GET', 'uri' => '/api/products'],
+                ['methods' => ['GET'], 'uri' => '/api/products'],
             ],
         ]]);
 
@@ -402,7 +362,7 @@ class GatewayTest extends TestCase
         $this->mockManifests(['pim' => [
             'service' => 'pim',
             'routes' => [
-                ['method' => 'GET', 'uri' => '/api', 'name' => 'api.root'],
+                ['methods' => ['GET'], 'uri' => '/api', 'name' => 'api.root'],
             ],
         ]]);
 

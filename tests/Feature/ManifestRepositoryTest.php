@@ -28,7 +28,7 @@ class ManifestRepositoryTest extends TestCase
     {
         $manifest = json_encode([
             'service' => 'pim',
-            'routes' => [['method' => 'GET', 'uri' => '/api/products']],
+            'routes' => [['methods' => ['GET'], 'uri' => '/api/products']],
         ]);
 
         $this->cache->shouldReceive('get')
@@ -71,13 +71,13 @@ class ManifestRepositoryTest extends TestCase
                 json_encode([
                     'service' => 'pim',
                     'routes' => [
-                        ['method' => 'GET', 'uri' => '/api/products', 'name' => 'products.index'],
+                        ['methods' => ['GET'], 'uri' => '/api/products', 'name' => 'products.index'],
                     ],
                 ]),
                 json_encode([
                     'service' => 'oms',
                     'routes' => [
-                        ['method' => 'POST', 'uri' => '/api/orders', 'name' => 'orders.store'],
+                        ['methods' => ['POST'], 'uri' => '/api/orders', 'name' => 'orders.store'],
                     ],
                 ]),
             ]);
@@ -151,7 +151,7 @@ class ManifestRepositoryTest extends TestCase
             ->andReturn([json_encode([
                 'service' => 'pim',
                 'routes' => [
-                    ['method' => 'GET', 'uri' => '/api/products'],
+                    ['methods' => ['GET'], 'uri' => '/api/products'],
                 ],
             ])]);
 
@@ -174,7 +174,7 @@ class ManifestRepositoryTest extends TestCase
             ->andReturn([json_encode([
                 'service' => 'pim',
                 'routes' => [
-                    ['method' => 'GET', 'uri' => '/api/products/{product}'],
+                    ['methods' => ['GET'], 'uri' => '/api/products/{product}'],
                 ],
             ])]);
 
@@ -197,7 +197,7 @@ class ManifestRepositoryTest extends TestCase
             ->andReturn([json_encode([
                 'service' => 'pim',
                 'routes' => [
-                    ['method' => 'GET', 'uri' => '/api/products'],
+                    ['methods' => ['GET'], 'uri' => '/api/products'],
                 ],
             ])]);
 
@@ -217,7 +217,7 @@ class ManifestRepositoryTest extends TestCase
             ->andReturn([json_encode([
                 'service' => 'oms',
                 'routes' => [
-                    ['method' => 'POST', 'uri' => '/api/orders'],
+                    ['methods' => ['POST'], 'uri' => '/api/orders'],
                 ],
             ])]);
 
@@ -316,7 +316,7 @@ class ManifestRepositoryTest extends TestCase
             ->andReturn([json_encode([
                 'service' => 'pim',
                 'routes' => [
-                    ['method' => 'GET', 'uri' => '/api/products'],
+                    ['methods' => ['GET'], 'uri' => '/api/products'],
                 ],
             ])]);
 
@@ -339,7 +339,7 @@ class ManifestRepositoryTest extends TestCase
             ->andReturn([json_encode([
                 'service' => 'pim',
                 'routes' => [
-                    ['method' => 'GET', 'uri' => '/api/products'],
+                    ['methods' => ['GET'], 'uri' => '/api/products'],
                 ],
             ])]);
 

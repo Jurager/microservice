@@ -15,7 +15,6 @@ use Jurager\Microservice\Exceptions\ServiceRequestException;
 use Jurager\Microservice\Exceptions\ServiceUnavailableException;
 use Jurager\Microservice\Gateway\Gateway;
 use Jurager\Microservice\Manifest\ManifestRepository;
-use Jurager\Microservice\Manifest\ManifestRoute;
 use Throwable;
 
 #[Signature('microservice:sync {services?* : Service names to sync (defaults to all configured)}')]
@@ -135,7 +134,7 @@ class SyncCommand extends Command implements Isolatable
 
         if (! empty($manifest['routes'])) {
             $this->table(['Method', 'URI', 'Name'], array_map(static fn (array $route) => [
-                implode('|', ManifestRoute::methods($route)) ?: '?',
+                implode('|', $route['methods'] ?? ['?']),
                 $route['uri'] ?? '?',
                 $route['name'] ?? '-',
             ], $manifest['routes']));
