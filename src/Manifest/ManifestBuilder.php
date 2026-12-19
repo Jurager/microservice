@@ -9,22 +9,26 @@ use Illuminate\Contracts\Routing\Registrar;
 use Illuminate\Routing\Route;
 
 /**
- * Builds the manifest this service publishes: the routes it exposes.
+ * Build a manifest of routes exposed by the service.
  */
 class ManifestBuilder
 {
     /**
-     * @param  string  $service  This service's name.
-     * @param  string|list<string>  $prefix  URI prefix(es) of the exposed routes, comma-separated or a list; empty exposes all.
+     * @param  string  $service  Service name.
+     * @param  string|list<string>  $prefix  Route prefixes as a comma-separated string or list.
      */
     public function __construct(
         private readonly Registrar $router,
-        #[Config('microservice.name', 'app')] private readonly string $service = 'app',
-        #[Config('microservice.manifest.prefix', '')] private readonly string|array $prefix = '',
+        #[Config('microservice.name', 'app')]
+        private readonly string $service = 'app',
+        #[Config('microservice.manifest.prefix', '')]
+        private readonly string|array $prefix = '',
     ) {
     }
 
-    /** @return array{service: string, routes: list<array<string, mixed>>, timestamp: string} */
+    /**
+     * @return array{service: string, routes: list<array<string, mixed>>, timestamp: string}
+     */
     public function build(): array
     {
         return [
@@ -34,7 +38,11 @@ class ManifestBuilder
         ];
     }
 
-    /** @return list<array<string, mixed>> */
+    /**
+     * Collect routes matching the configured prefixes.
+     *
+     * @return list<array<string, mixed>>
+     */
     private function routes(): array
     {
         $prefixes = $this->prefixes();
@@ -42,35 +50,70 @@ class ManifestBuilder
 
         /** @var Route $route */
         foreach ($this->router->getRoutes() as $route) {
-            $uri = $route->uri();
-            $methods = array_values(array_diff($route->methods(), ['HEAD']));
-
-            if ($methods === [] || ($prefixes !== [] && ! self::under($uri, $prefixes))) {
+            if (! self::matchesPrefix($route->uri(), $prefixes)) {
                 continue;
             }
 
-            $routes[] = array_filter([
-                'methods' => $methods,
-                'uri' => '/'.ltrim($uri, '/'),
-                'name' => $route->getName(),
-                ...($route->getMetadata() ?? []),
-            ], static fn (mixed $value): bool => $value !== null);
+            $methods = array_diff($route->methods(), ['HEAD']);
+
+            if ($methods === []) {
+                continue;
+            }
+
+            $routes[] = self::describeRoute($route, array_values($methods));
         }
 
         return $routes;
     }
 
-    /** @return list<string> */
-    private function prefixes(): array
+    /**
+     * Build a route definition, omitting null attributes.
+     *
+     * @param  list<string>  $methods
+     * @return array<string, mixed>
+     */
+    private static function describeRoute(Route $route, array $methods): array
     {
-        $items = is_array($this->prefix) ? $this->prefix : explode(',', $this->prefix);
+        $attributes = [
+            'methods' => $methods,
+            'uri' => '/'.ltrim($route->uri(), '/'),
+            'name' => $route->getName(),
+            ...($route->getMetadata() ?? []),
+        ];
 
-        return array_values(array_filter(array_map('trim', $items), static fn (string $prefix): bool => $prefix !== ''));
+        return array_filter($attributes, static fn (mixed $value): bool => $value !== null);
     }
 
-    /** @param  list<string>  $prefixes */
-    private static function under(string $uri, array $prefixes): bool
+    /**
+     * Normalize the configured prefixes and discard empty values.
+     *
+     * @return list<string>
+     */
+    private function prefixes(): array
     {
-        return array_any($prefixes, static fn (string $prefix): bool => $uri === $prefix || str_starts_with($uri, $prefix.'/'));
+        $prefixes = is_array($this->prefix)
+            ? $this->prefix
+            : explode(',', $this->prefix);
+
+        $prefixes = array_map('trim', $prefixes);
+        $prefixes = array_filter($prefixes, static fn (string $prefix): bool => $prefix !== '');
+
+        return array_values($prefixes);
+    }
+
+    /**
+     * Match complete URI segments. An empty prefix list exposes all routes.
+     *
+     * @param  list<string>  $prefixes
+     */
+    private static function matchesPrefix(string $uri, array $prefixes): bool
+    {
+        if ($prefixes === []) {
+            return true;
+        }
+
+        return array_any($prefixes, static fn (string $prefix): bool =>
+            $uri === $prefix || str_starts_with($uri, $prefix.'/')
+        );
     }
 }
