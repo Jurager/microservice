@@ -9,8 +9,6 @@ use Illuminate\Console\Scheduling\Schedule;
 use Illuminate\Contracts\Cache\LockProvider;
 use Illuminate\Contracts\Cache\Repository as CacheRepository;
 use Illuminate\Contracts\Foundation\Application;
-use Illuminate\Contracts\Routing\ResponseFactory as ResponseFactoryContract;
-use Illuminate\Contracts\View\Factory as ViewFactory;
 use Illuminate\Foundation\Console\AboutCommand;
 use Illuminate\Routing\Events\Routing;
 use Illuminate\Support\ServiceProvider;
@@ -27,7 +25,6 @@ use Jurager\Microservice\Commands\ListenCommand;
 use Jurager\Microservice\Commands\SyncCommand;
 use Jurager\Microservice\Gateway\Gateway;
 use Jurager\Microservice\Http\Middleware\Idempotency;
-use Jurager\Microservice\Http\ResponseFactory;
 use Jurager\Microservice\Logs\LogChannels;
 use Jurager\Microservice\Logs\LogHandler;
 use Jurager\Microservice\Logs\LogStore;
@@ -66,7 +63,6 @@ class MicroserviceServiceProvider extends ServiceProvider
 
     public function boot(): void
     {
-        $this->registerResponses();
         $this->registerSchedule();
         $this->registerOptimize();
         $this->registerGatewayRefresh();
@@ -130,21 +126,6 @@ class MicroserviceServiceProvider extends ServiceProvider
                 "The [$name] cache store does not support atomic locks, which the microservice package requires."
             );
         }
-    }
-
-    private function registerResponses(): void
-    {
-        if (! config('microservice.bridge')) {
-            return;
-        }
-
-        $this->app->singleton(
-            ResponseFactoryContract::class,
-            static fn (Application $app): ResponseFactory => new ResponseFactory(
-                $app->make(ViewFactory::class),
-                $app->make('redirect'),
-            ),
-        );
     }
 
     protected function registerSchedule(): void

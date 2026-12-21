@@ -23,7 +23,6 @@ Start with [installation](installation.md). The package leaves access to service
 - [Reading service responses](responses.md)
 - [Fetching in batches](batching.md)
 - [Testing service requests](testing.md)
-- [Exchanging data without JSON](bridge.md)
 
 ## Serving requests
 

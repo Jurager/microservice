@@ -11,7 +11,6 @@ A Laravel package for communication between microservices.
 - HTTP requests between services
 - Gateway routes
 - Responses of other services as Eloquent models
-- Binary frames between services with the [bridge](https://github.com/Jurager/bridge) extension
 - RabbitMQ events
 - Service logs
 

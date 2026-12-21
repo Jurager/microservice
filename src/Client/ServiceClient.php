@@ -19,7 +19,6 @@ use Illuminate\Http\Client\Response;
 use Illuminate\Http\Request;
 use Jurager\Microservice\Exceptions\SelfRequestException;
 use Jurager\Microservice\Exceptions\ServiceUnavailableException;
-use Jurager\Microservice\Http\BridgeResponse;
 use Jurager\Microservice\Tracing\RequestTiming;
 use Jurager\Microservice\Tracing\TraceContext;
 use Psr\Http\Message\RequestInterface;
@@ -50,7 +49,6 @@ class ServiceClient
      * @param  int  $timeout  Most seconds a request may take, unless it sets its own limit.
      * @param  int  $connectTimeout  Most seconds to wait for a TCP connection.
      * @param  bool  $tracing  Propagate W3C trace context and collect Server-Timing durations.
-     * @param  bool  $bridge  Take responses in frames of the bridge extension.
      */
     public function __construct(
         protected readonly Http $http,
@@ -61,7 +59,6 @@ class ServiceClient
         #[Config('microservice.timeout', 30)] protected readonly int $timeout = 30,
         #[Config('microservice.connect_timeout', 5)] protected readonly int $connectTimeout = 5,
         #[Config('microservice.tracing.enabled', true)] protected readonly bool $tracing = true,
-        #[Config('microservice.bridge', false)] protected readonly bool $bridge = false,
     ) {
     }
 
@@ -224,8 +221,7 @@ class ServiceClient
     /** @return array<string, string> */
     protected function headers(PendingServiceRequest $request): array
     {
-        $accept = $this->bridge ? 'application/json, '.BridgeResponse::FRAME : 'application/json';
-        $headers = ['Accept' => $accept, ...$request->getHeaders()];
+        $headers = ['Accept' => 'application/json', ...$request->getHeaders()];
 
         return $this->tracing ? [...TraceContext::headers($this->incoming()), ...$headers] : $headers;
     }

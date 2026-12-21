@@ -3,6 +3,12 @@ title: Upgrade guide
 weight: 95
 ---
 
+## Upgrading to 2.1 from 2.0
+
+Services exchange JSON again. Remove the `bridge` extension from your images and `SERVICE_BRIDGE` from the environment. The `Http\BridgeResponse` and `Http\ResponseFactory` classes are gone, and `response()->json()` is Laravel's own.
+
+A service with the extension and one without it understand each other, so the services may be released in any order.
+
 ## Upgrading to 2.0 from 1.x
 
 Version 2.0 only connects services. Access to them, their addresses, retries and health checks are left to the platform they run on, and the format of responses to the application.
@@ -43,8 +49,6 @@ Remove the `TrustPeer` middleware from your routes, and `SERVICE_PRIVATE_KEY`, `
 | `JsonApiException`, `UnknownIncludeException`, `SERVICE_RENDER_EXCEPTIONS` | Laravel's exceptions, rendered by the application       |
 | `errors` of `ServiceRequestException`                       | `body`, the decoded answer of the service                          |
 | `Http\Middleware\JsonApiPagination`                         | The same class of [jurager/filterable](https://github.com/jurager/filterable): `Jurager\Filterable\Http\Middleware\JsonApiPagination` |
-
-Install the [bridge](bridge.md) extension on every service to exchange frames instead of JSON.
 
 ### Error log
 

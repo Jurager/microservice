@@ -133,18 +133,6 @@ return [
 
     /*
     |--------------------------------------------------------------------------
-    | Bridge Extension
-    |--------------------------------------------------------------------------
-    |
-    | When enabled, services with the bridge extension installed may exchange
-    | responses using binary frames instead of JSON.
-    |
-    */
-
-    'bridge' => extension_loaded('bridge') && env('SERVICE_BRIDGE', true),
-
-    /*
-    |--------------------------------------------------------------------------
     | Distributed Tracing
     |--------------------------------------------------------------------------
     |
