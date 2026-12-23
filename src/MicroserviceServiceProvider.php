@@ -32,6 +32,7 @@ use Jurager\Microservice\Logs\Recorder;
 use Jurager\Microservice\Manifest\ManifestRepository;
 use Jurager\Microservice\Queue\WorkerHeartbeat;
 use Jurager\Microservice\Tracing\RequestTiming;
+use Jurager\Microservice\Tracing\TraceContext;
 use RuntimeException;
 use Throwable;
 
@@ -178,6 +179,10 @@ class MicroserviceServiceProvider extends ServiceProvider
         }
 
         $this->registerLogChannel();
+
+        if ($this->app->runningInConsole()) {
+            TraceContext::inherit();
+        }
 
         $events = $this->app['events'];
         $this->app->make(Recorder::class)->subscribe($events);

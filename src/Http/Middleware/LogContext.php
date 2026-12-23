@@ -9,6 +9,7 @@ use Illuminate\Http\Request;
 use Illuminate\Support\Facades\Context;
 use Illuminate\Support\Str;
 use Jurager\Microservice\Tracing\RequestTiming;
+use Jurager\Microservice\Tracing\TraceContext;
 use Symfony\Component\HttpFoundation\Response;
 
 /**
@@ -16,12 +17,6 @@ use Symfony\Component\HttpFoundation\Response;
  */
 class LogContext
 {
-    /**
-     * W3C Trace Context header format (version 00).
-     */
-    private const string TRACEPARENT_PATTERN =
-        '/^00-(?<trace>[0-9a-f]{32})-(?<parent>[0-9a-f]{16})-[0-9a-f]{2}$/';
-
     public function __construct(private readonly RequestTiming $timing)
     {
     }
@@ -49,7 +44,7 @@ class LogContext
     {
         Context::add(array_filter([
             'request_id' => $this->requestId($request),
-            'trace_id' => $this->traceId($request),
+            'trace_id' => TraceContext::traceId($request),
             'http_method' => $request->method(),
             'http_route' => $request->route()?->uri(),
         ]));
@@ -85,32 +80,5 @@ class LogContext
         }
 
         return (string) Str::uuid();
-    }
-
-    /**
-     * Extract the trace ID from a valid traceparent header.
-     */
-    private function traceId(Request $request): ?string
-    {
-        $traceparent = $request->header('traceparent');
-
-        if (! is_string($traceparent)) {
-            return null;
-        }
-
-        if (! preg_match(self::TRACEPARENT_PATTERN, $traceparent, $matches)) {
-            return null;
-        }
-
-        // The specification forbids all-zero trace and parent IDs.
-        if ($matches['trace'] === str_repeat('0', 32)) {
-            return null;
-        }
-
-        if ($matches['parent'] === str_repeat('0', 16)) {
-            return null;
-        }
-
-        return $matches['trace'];
     }
 }

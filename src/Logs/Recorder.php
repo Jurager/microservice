@@ -4,11 +4,15 @@ declare(strict_types=1);
 
 namespace Jurager\Microservice\Logs;
 
+use Closure;
 use Illuminate\Console\Events\ScheduledTaskFailed;
 use Illuminate\Console\Events\ScheduledTaskFinished;
+use Illuminate\Console\Events\ScheduledTaskStarting;
+use Illuminate\Console\Scheduling\Event as ScheduledTask;
 use Illuminate\Container\Attributes\Config;
 use Illuminate\Contracts\Events\Dispatcher;
 use Illuminate\Contracts\Queue\Job;
+use Illuminate\Database\Events\ConnectionEstablished;
 use Illuminate\Database\Events\QueryExecuted;
 use Illuminate\Http\Client\Events\ConnectionFailed;
 use Illuminate\Http\Client\Events\ResponseReceived;
@@ -17,11 +21,14 @@ use Illuminate\Queue\Events\JobFailed;
 use Illuminate\Queue\Events\JobProcessed;
 use Illuminate\Queue\Events\JobProcessing;
 use Illuminate\Queue\Events\JobReleasedAfterException;
+use Illuminate\Support\Facades\Context;
 use Illuminate\Support\Str;
 use Jurager\Microservice\Client\ServiceClient;
 use Jurager\Microservice\Events\MessageHandled;
 use Jurager\Microservice\Events\MessagePublished;
+use Jurager\Microservice\Tracing\TraceContext;
 use Monolog\Level;
+use PDO;
 use Throwable;
 
 /**
@@ -29,6 +36,11 @@ use Throwable;
  */
 class Recorder
 {
+    /**
+     * How the scheduler reports a command that exited with an error.
+     */
+    public const string EXIT_CODE_FAILURE = 'Scheduled command [';
+
     private const int MAX_QUERY_LENGTH = 4000;
 
     private const int MAX_TRACKED_JOBS = 1000;
@@ -39,6 +51,16 @@ class Recorder
      * @var array<int, int|float>
      */
     private array $jobStartTimes = [];
+
+    /**
+     * When the latest database connection was opened, in nanoseconds.
+     */
+    private int|float $connectedAt = 0;
+
+    /**
+     * How long it took to open, in milliseconds.
+     */
+    private float $connectTime = 0.0;
 
     /**
      * @param  int  $slowQuery  Query duration in milliseconds that triggers a warning.
@@ -52,6 +74,7 @@ class Recorder
 
     public function subscribe(Dispatcher $events): void
     {
+        $events->listen(ConnectionEstablished::class, $this->connectionEstablished(...));
         $events->listen(QueryExecuted::class, $this->queryExecuted(...));
 
         $events->listen(JobProcessing::class, $this->jobStarted(...));
@@ -59,6 +82,7 @@ class Recorder
         $events->listen(JobReleasedAfterException::class, $this->jobReleased(...));
         $events->listen(JobFailed::class, $this->jobFailed(...));
 
+        $events->listen(ScheduledTaskStarting::class, $this->taskStarting(...));
         $events->listen(ScheduledTaskFinished::class, $this->taskFinished(...));
         $events->listen(ScheduledTaskFailed::class, $this->taskFailed(...));
 
@@ -69,9 +93,44 @@ class Recorder
         $events->listen(MessageHandled::class, $this->messageHandled(...));
     }
 
+    /**
+     * Time the connection separately: Laravel opens it inside the first query.
+     */
+    private function connectionEstablished(ConnectionEstablished $event): void
+    {
+        $connection = $event->connection;
+
+        $connection->setPdo($this->timeConnecting($connection->getRawPdo()));
+        $connection->setReadPdo($this->timeConnecting($connection->getRawReadPdo()));
+    }
+
+    /**
+     * Record when a connection opens and how long it takes.
+     */
+    private function timeConnecting(PDO|Closure|null $connect): PDO|Closure|null
+    {
+        if (! $connect instanceof Closure) {
+            return $connect;
+        }
+
+        return function () use ($connect): PDO {
+            $startedAt = hrtime(true);
+            $pdo = $connect();
+
+            $this->connectedAt = hrtime(true);
+            $this->connectTime = round(($this->connectedAt - $startedAt) / 1_000_000, 2);
+
+            return $pdo;
+        };
+    }
+
     private function queryExecuted(QueryExecuted $event): void
     {
-        $level = $event->time >= $this->slowQuery ? Level::Warning : Level::Debug;
+        $connectTime = $this->connectTimeWithin($event);
+        $time = max(0.0, round($event->time - $connectTime, 2));
+
+        $slow = $time >= $this->slowQuery;
+        $level = $slow ? Level::Warning : Level::Debug;
 
         if (! $this->channels->accepts($level)) {
             return;
@@ -87,13 +146,31 @@ class Recorder
             $context['bindings'] = $event->bindings;
         }
 
+        if ($connectTime > 0) {
+            $context['connect_time'] = $connectTime;
+        }
+
         $message = Str::limit($sql, self::MAX_QUERY_LENGTH);
+
+        if ($slow) {
+            $message = sprintf('Slow query, %d ms: %s', $time, $message);
+        }
 
         $this->channels->channel(LogType::Query)->log($level, $message, [
             ...$context,
-            'time' => $event->time,
+            'time' => $time,
             'connection' => $event->connectionName,
         ]);
+    }
+
+    /**
+     * Get the milliseconds the query spent opening its connection.
+     */
+    private function connectTimeWithin(QueryExecuted $event): float
+    {
+        $queryStartedAt = hrtime(true) - $event->time * 1_000_000;
+
+        return $this->connectedAt > $queryStartedAt ? $this->connectTime : 0.0;
     }
 
     private function jobStarted(JobProcessing $event): void
@@ -110,9 +187,11 @@ class Recorder
 
     private function jobProcessed(JobProcessed $event): void
     {
+        $context = $this->jobContext($event->connectionName, $event->job);
+
         $this->channels->channel(LogType::Queue)->info(
-            'Processed '.$event->job->resolveName(),
-            $this->jobContext($event->connectionName, $event->job),
+            self::withTime('Processed '.$event->job->resolveName(), $context['time']),
+            $context,
         );
     }
 
@@ -159,32 +238,61 @@ class Recorder
         ];
     }
 
+    private function taskStarting(): void
+    {
+        TraceContext::start();
+    }
+
+    /**
+     * Record a finished task. The scheduler reports a failed one with an event of its own.
+     */
     private function taskFinished(ScheduledTaskFinished $event): void
     {
         $task = $event->task;
 
-        $level = in_array($task->exitCode, [null, 0], true)
-            ? Level::Info
-            : Level::Error;
+        if (! in_array($task->exitCode, [null, 0], true) && ! $task->runInBackground) {
+            return;
+        }
 
-        $message = 'Finished '.$task->getSummaryForDisplay();
-
-        $this->channels->channel(LogType::Schedule)->log($level, $message, [
-            'expression' => $task->expression,
-            'exit_code' => $task->exitCode,
-            'time' => round($event->runtime * 1000, 2),
-        ]);
+        $this->recordTask(Level::Info, 'Finished', $task, $event->runtime);
     }
 
     private function taskFailed(ScheduledTaskFailed $event): void
     {
-        $task = $event->task;
-        $message = 'Failed '.$task->getSummaryForDisplay();
+        $exception = $event->exception;
 
-        $this->channels->channel(LogType::Schedule)->error($message, [
+        $context = str_starts_with($exception->getMessage(), self::EXIT_CODE_FAILURE)
+            ? []
+            : ['exception' => $exception];
+
+        $this->recordTask(Level::Error, 'Failed', $event->task, $event->runtime ?? null, $context);
+    }
+
+    /**
+     * @param  array<string, mixed>  $context
+     */
+    private function recordTask(Level $level, string $outcome, ScheduledTask $task, ?float $seconds, array $context = []): void
+    {
+        $time = $seconds === null ? null : round($seconds * 1000, 2);
+
+        $this->channels->channel(LogType::Schedule)->log($level, self::withTime($outcome.' '.self::taskName($task), $time), [
             'expression' => $task->expression,
-            'exception' => $event->exception,
+            'exit_code' => $task->exitCode,
+            'time' => $time,
+            ...$context,
         ]);
+
+        Context::forget('trace_id');
+    }
+
+    /**
+     * Name a command without the PHP binary, and any other task by its description.
+     */
+    private static function taskName(ScheduledTask $task): string
+    {
+        return $task->command === null
+            ? $task->getSummaryForDisplay()
+            : Str::after(ScheduledTask::normalizeCommand($task->command), 'artisan ');
     }
 
     private function responseReceived(ResponseReceived $event): void
@@ -195,16 +303,22 @@ class Recorder
             return;
         }
 
+        if ($event->response->successful() && self::requestPath($event->request) === '/microservice/manifest') {
+            return;
+        }
+
         $status = $event->response->status();
         $seconds = $event->response->transferStats?->getTransferTime();
+        $time = $seconds === null ? null : round($seconds * 1000, 2);
 
         $level = $status >= 500 ? Level::Error : Level::Debug;
-        $message = self::requestSummary($event->request, $service).' '.$status;
+        $message = self::withTime(self::requestSummary($event->request, $service).' '.$status, $time);
 
         $this->channels->channel(LogType::Microservice)->log($level, $message, [
             'service' => $service,
             'status' => $status,
-            'time' => $seconds === null ? null : round($seconds * 1000, 2),
+            'time' => $time,
+            ...self::requestQuery($event->request),
         ]);
     }
 
@@ -221,6 +335,7 @@ class Recorder
         $this->channels->channel(LogType::Microservice)->error($message, [
             'service' => $service,
             'error' => $event->exception->getMessage(),
+            ...self::requestQuery($event->request),
         ]);
     }
 
@@ -246,40 +361,45 @@ class Recorder
     }
 
     /**
-     * Identify requests originating from the service client.
+     * Identify requests originating from the service client, except the ones reading logs.
      */
     private static function serviceName(Request $request): ?string
     {
+        if (self::requestPath($request) === '/microservice/logs') {
+            return null;
+        }
+
         $service = $request->attributes()[ServiceClient::SERVICE_ATTRIBUTE] ?? null;
 
         return is_string($service) ? $service : null;
     }
 
     /**
-     * Format the HTTP method, service name and request target.
+     * Format the HTTP method, service name and request path.
      */
     private static function requestSummary(Request $request, string $service): string
     {
-        return sprintf(
-            '%s %s %s',
-            $request->method(),
-            $service,
-            self::requestTarget($request->url()),
-        );
+        return sprintf('%s %s %s', $request->method(), $service, self::requestPath($request));
+    }
+
+    private static function requestPath(Request $request): string
+    {
+        return (string) parse_url($request->url(), PHP_URL_PATH) ?: '/';
+    }
+
+    /** @return array{query?: string} */
+    private static function requestQuery(Request $request): array
+    {
+        $query = (string) parse_url($request->url(), PHP_URL_QUERY);
+
+        return $query === '' ? [] : ['query' => urldecode($query)];
     }
 
     /**
-     * Extract the request path and decoded query string.
+     * Add how long the work took to a message.
      */
-    private static function requestTarget(string $url): string
+    private static function withTime(string $message, int|float|null $milliseconds): string
     {
-        $path = (string) parse_url($url, PHP_URL_PATH);
-        $query = (string) parse_url($url, PHP_URL_QUERY);
-
-        if ($path === '') {
-            $path = '/';
-        }
-
-        return $query === '' ? $path : $path.'?'.urldecode($query);
+        return $milliseconds === null ? $message : sprintf('%s, %d ms', $message, $milliseconds);
     }
 }

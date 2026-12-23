@@ -10,14 +10,18 @@ The package keeps the latest log records of a service in Redis, next to stdout a
 | Type | Records |
 |---|---|
 | `laravel` | The application log: the package puts its `microservice` channel first in the default stack channel |
-| `query` | Database queries, as debug messages; queries taking `SERVICE_LOGS_SLOW_QUERY` milliseconds (default `100`) or more as warnings |
-| `microservice` | Requests to other services (debug, errors for 5xx and failed connections), published and handled events |
+| `query` | Database queries, as debug messages; queries taking `SERVICE_LOGS_SLOW_QUERY` milliseconds (default `100`) or more as warnings, such as `Slow query, 250 ms: select …` |
+| `microservice` | Requests to other services (debug, errors for 5xx and failed connections), published and handled events. Reads of logs and successful reads of manifests are left out |
 | `queue` | Processed, released and failed jobs |
 | `schedule` | Finished and failed scheduled tasks |
 
-Only records at `LOG_LEVEL` or above are kept, so at `info` only slow queries and failed requests reach `query` and `microservice`. Each type keeps its latest `SERVICE_LOGS_MAX_RECORDS` records (default `1000`) in the `SERVICE_LOGS_REDIS_CONNECTION` connection (default `default`). Writing never fails the request or job that logs.
+Only records at `LOG_LEVEL` or above are kept, so at `info` only slow queries and failed requests reach `query` and `microservice`. Writing never fails the request or job that logs.
 
-A record carries the log context, such as `request_id`, and the `host` and `component` of the process that wrote it. Web requests are `app`; commands are named in `microservice.logs.components`: `queue:work` is `worker`, `microservice:listen` is `listener`, `schedule:run` and `schedule:work` are `scheduler`. Other commands are named as they are.
+Each type keeps its latest `SERVICE_LOGS_MAX_RECORDS` routine records (default `1000`) in the `SERVICE_LOGS_REDIS_CONNECTION` connection (default `default`), and as many warnings and errors next to them, so routine work never pushes problems out. The same problem is listed ten times an hour. Its `repeats` in the context tell how many times it happened within that hour and when last; further records of it are found by their request, trace or ID.
+
+The `time` of a query does not include opening the database connection, which Laravel does inside the first query of a process: that is its `connect_time`.
+
+A record carries the log context, such as `request_id` and `trace_id`, and the `host` and `component` of the process that wrote it. Web requests are `app`; commands are named in `microservice.logs.components`: `queue:work` is `worker`, `microservice:listen` is `listener`, `schedule:run` and `schedule:work` are `scheduler`. Other commands are named as they are.
 
 Logs are on unless `APP_ENV` is `testing`. Set `SERVICE_LOGS_ENABLED=false` to turn them off. The default channel must be a `stack`; otherwise add the `microservice` channel to your stack yourself.
 
@@ -42,4 +46,17 @@ $result['entries'];  // newest first
 $result['more'];     // whether older records were left out
 ```
 
-A query may also narrow the records by `from` and `to` times, `requestId` and `component`. To read older records, ask again with `to` set to the time of the last record.
+A query may also narrow the records by `from` and `to` times, `requestId`, `traceIds`, `component` and `id`. Without a type, records of every type are read. To read older records, ask again with `to` set to the time of the last record.
+
+Pass `null` instead of a name to read every service behind the gateway at once, such as the latest errors of the whole system. The `unavailable` key names the services that did not answer:
+
+```php
+$result = app(ServiceLogs::class)->read(null, new LogQuery(level: Level::Error));
+
+$result['entries'][0]['service'];  // orders
+$result['unavailable'];            // [] when every service answered
+```
+
+All the services a request reaches log the same [`trace_id`](client.md#distributed-tracing). Pass it in `traceIds` to read what each of them logged.
+
+The record of a failed call comes with the exception the called service logged in the same trace, and the record of a failed scheduled task with the error its command logged. It is the `exception` of the record's context, or the `previous` of the exception the record already has, with the name of the service in `service`.

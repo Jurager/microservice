@@ -112,6 +112,8 @@ A process keeps its connections open for up to 30 seconds and reuses them, so th
 
 The client propagates W3C trace headers. Set `SERVICE_TRACING_ENABLED=false` to disable this. Register [LogContext](installation.md#middleware) to include request and trace IDs in logs, queued jobs, and events.
 
+A request without a `traceparent` header starts a trace of its own, and so does a scheduled task: its command continues it. Every service it reaches logs the same `trace_id`, so you can [read what each of them logged](logs.md#reading-records).
+
 ## Error handling
 
 Non-2xx responses throw `ServiceRequestException`. Transport failures throw `ServiceUnavailableException`.

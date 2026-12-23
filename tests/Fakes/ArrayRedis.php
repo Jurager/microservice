@@ -8,12 +8,15 @@ use Illuminate\Contracts\Redis\Factory;
 use RuntimeException;
 
 /**
- * Redis lists kept in memory, as much as the log store uses.
+ * Redis lists and hashes kept in memory, as much as the log store uses.
  */
 final class ArrayRedis implements Factory
 {
     /** @var array<string, list<string>> */
     public array $lists = [];
+
+    /** @var array<string, array<string, string>> */
+    public array $hashes = [];
 
     public bool $down = false;
 
@@ -26,9 +29,52 @@ final class ArrayRedis implements Factory
         return $this;
     }
 
-    public function pipeline(callable $callback): void
+    /** @return list<mixed> The result of every command. */
+    public function pipeline(callable $callback): array
     {
-        $callback($this);
+        $pipe = new class($this)
+        {
+            /** @var list<mixed> */
+            public array $results = [];
+
+            public function __construct(private readonly ArrayRedis $redis)
+            {
+            }
+
+            public function __call(string $command, array $arguments): void
+            {
+                $this->results[] = $this->redis->{$command}(...$arguments);
+            }
+        };
+
+        $callback($pipe);
+
+        return $pipe->results;
+    }
+
+    public function hincrby(string $key, string $field, int $by): int
+    {
+        $this->hashes[$key][$field] = (string) ((int) ($this->hashes[$key][$field] ?? 0) + $by);
+
+        return (int) $this->hashes[$key][$field];
+    }
+
+    public function hset(string $key, string $field, string $value): int
+    {
+        $this->hashes[$key][$field] = $value;
+
+        return 1;
+    }
+
+    /** @return array<string, string> */
+    public function hgetall(string $key): array
+    {
+        return $this->hashes[$key] ?? [];
+    }
+
+    public function expire(string $key, int $seconds): bool
+    {
+        return true;
     }
 
     public function lpush(string $key, string ...$values): int

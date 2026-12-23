@@ -5,23 +5,38 @@ declare(strict_types=1);
 namespace Jurager\Microservice\Logs;
 
 use DateTimeImmutable;
+use Generator;
 use Illuminate\Container\Attributes\Config;
 use Illuminate\Contracts\Redis\Factory as Redis;
+use Monolog\Level;
 use Throwable;
 
 /**
- * Store recent log records in Redis, grouped by type.
+ * Store recent log records in Redis by type, keeping problems apart from routine records.
  */
 class LogStore
 {
     private const string COMPONENT_ENV = 'SERVICE_LOGS_COMPONENT';
+
+    private const string PROBLEMS = ':problems';
+
+    private const string REPEATS = ':repeats';
+
+    /**
+     * Records of the same problem listed within an hour. Further ones are found by request or trace.
+     */
+    private const int MAX_REPEATS = 10;
+
+    private const int REPEATS_TTL = 604_800;
+
+    private const int CHUNK_SIZE = 200;
 
     private readonly string $host;
 
     private ?string $component;
 
     /**
-     * @param  int  $maxRecords  Maximum number of records per log type.
+     * @param  int  $maxRecords  Maximum number of routine records, problems and their repeats per log type.
      * @param  array<string, string>  $components  Component names mapped by command.
      */
     public function __construct(
@@ -40,11 +55,15 @@ class LogStore
     /**
      * Prepend a record and discard older entries beyond the retention limit.
      */
-    public function push(LogType $type, string $record): void
+    public function push(LogType $type, string $record, Level $level): void
     {
-        $key = self::key($type);
-
         try {
+            $key = self::key($type, match (true) {
+                ! self::isProblem($level) => '',
+                $this->countRepeat($type, $record) > self::MAX_REPEATS => self::REPEATS,
+                default => self::PROBLEMS,
+            });
+
             $connection = $this->redis->connection($this->connection);
 
             $connection->pipeline(function ($pipe) use ($key, $record): void {
@@ -63,15 +82,55 @@ class LogStore
      */
     public function read(LogQuery $query): array
     {
+        $entries = [];
+
+        foreach ($query->type === null ? LogType::cases() : [$query->type] as $type) {
+            foreach (self::lists($query) as $list) {
+                $entries += $this->entries($type, $list, $query);
+            }
+        }
+
+        $entries = self::newestFirst(array_values($entries));
+
+        return [
+            'entries' => $this->withRepeats(array_slice($entries, 0, $query->limit)),
+            'more' => count($entries) > $query->limit,
+        ];
+    }
+
+    /**
+     * Sort entries of several lists by time.
+     *
+     * @param  list<array<string, mixed>>  $entries
+     * @return list<array<string, mixed>>
+     */
+    public static function newestFirst(array $entries): array
+    {
+        return array_values(collect($entries)->sortByDesc(self::timestamp(...))->all());
+    }
+
+    /**
+     * Get the time of an entry in microseconds.
+     *
+     * @param  array<string, mixed>  $entry
+     */
+    public static function timestamp(array $entry): int
+    {
+        return (int) self::time($entry)?->format('Uu');
+    }
+
+    /**
+     * Collect matching entries of a list by ID, one more than asked to tell whether older ones exist.
+     *
+     * @return array<string, array<string, mixed>>
+     */
+    private function entries(LogType $type, string $list, LogQuery $query): array
+    {
         $search = self::searchTerm($query->search);
         $entries = [];
 
-        $records = $this->redis
-            ->connection($this->connection)
-            ->lrange(self::key($query->type), 0, -1);
-
-        foreach ((array) $records as $line) {
-            if (! is_string($line) || ! self::matchesLine($line, $search, $query->requestId)) {
+        foreach ($this->lines(self::key($type, $list)) as $line) {
+            if (! self::matchesLine($line, $search, $query)) {
                 continue;
             }
 
@@ -92,15 +151,86 @@ class LogStore
                 continue;
             }
 
-            // One additional match confirms that more entries are available.
-            if (count($entries) === $query->limit) {
-                return ['entries' => $entries, 'more' => true];
-            }
+            $entries[self::id($line)] = self::formatEntry($type, $record, $line);
 
-            $entries[] = self::formatEntry($record, $line);
+            if (count($entries) > $query->limit) {
+                break;
+            }
         }
 
-        return ['entries' => $entries, 'more' => false];
+        return $entries;
+    }
+
+    /**
+     * Read a list in chunks, newest first.
+     *
+     * @return Generator<int, string>
+     */
+    private function lines(string $key): Generator
+    {
+        $connection = $this->redis->connection($this->connection);
+
+        for ($start = 0; ; $start += self::CHUNK_SIZE) {
+            $lines = (array) $connection->lrange($key, $start, $start + self::CHUNK_SIZE - 1);
+
+            yield from $lines;
+
+            if (count($lines) < self::CHUNK_SIZE) {
+                return;
+            }
+        }
+    }
+
+    /**
+     * Count the problem among the same ones of the hour.
+     */
+    private function countRepeat(LogType $type, string $line): int
+    {
+        $record = json_decode($line, true);
+        $key = self::repeatsKey($type, $record);
+
+        $results = $this->redis
+            ->connection($this->connection)
+            ->pipeline(function ($pipe) use ($key, $record): void {
+                $pipe->hincrby($key, 'count', 1);
+                $pipe->hset($key, 'last_at', $record['datetime']);
+                $pipe->expire($key, self::REPEATS_TTL);
+            });
+
+        return (int) $results[0];
+    }
+
+    /**
+     * Tell how often each problem was repeated within its hour.
+     *
+     * @param  list<array<string, mixed>>  $entries
+     * @return list<array<string, mixed>>
+     */
+    private function withRepeats(array $entries): array
+    {
+        $problems = array_filter($entries, static fn (array $entry): bool => self::isProblem(Level::fromName($entry['level'])));
+
+        if ($problems === []) {
+            return $entries;
+        }
+
+        $repeats = $this->redis
+            ->connection($this->connection)
+            ->pipeline(static function ($pipe) use ($problems): void {
+                foreach ($problems as $entry) {
+                    $pipe->hgetall(self::repeatsKey(LogType::from($entry['type']), $entry));
+                }
+            });
+
+        foreach (array_keys($problems) as $position => $index) {
+            $count = (int) ($repeats[$position]['count'] ?? 0);
+
+            if ($count > 1) {
+                $entries[$index]['context']['repeats'] = ['count' => $count, 'last_at' => $repeats[$position]['last_at']];
+            }
+        }
+
+        return $entries;
     }
 
     /**
@@ -133,9 +263,53 @@ class LogStore
         $_SERVER[self::COMPONENT_ENV] = $this->component;
     }
 
-    private static function key(LogType $type): string
+    private static function isProblem(Level $level): bool
     {
-        return 'microservice:logs:'.$type->value;
+        return ! $level->isLowerThan(Level::Warning);
+    }
+
+    /**
+     * Choose the lists that may hold matching records.
+     *
+     * @return list<string>
+     */
+    private static function lists(LogQuery $query): array
+    {
+        $lists = [self::PROBLEMS];
+
+        if ($query->level === null || ! self::isProblem($query->level)) {
+            $lists[] = '';
+        }
+
+        if ($query->requestId !== null || $query->traceIds !== [] || $query->id !== null) {
+            $lists[] = self::REPEATS;
+        }
+
+        return $lists;
+    }
+
+    private static function key(LogType $type, string $list): string
+    {
+        return 'microservice:logs:'.$type->value.$list;
+    }
+
+    /**
+     * Name the counter of a problem within an hour, whatever values its message carries.
+     *
+     * @param  array<string, mixed>  $record
+     */
+    private static function repeatsKey(LogType $type, array $record): string
+    {
+        $message = preg_replace(["/'[^']*'/", '/[0-9a-f]{8}-[0-9a-f-]{27}/', '/\d+/', '/#(, ?#)+/'], '#', $record['message']);
+        $file = $record['context']['exception']['file'] ?? '';
+        $hour = substr($record['datetime'], 0, 13);
+
+        return "microservice:logs:repeats:$type->value:$hour:".md5($message.$file);
+    }
+
+    private static function id(string $line): string
+    {
+        return substr(md5($line), 0, 16);
     }
 
     /**
@@ -156,13 +330,17 @@ class LogStore
     /**
      * Skip unrelated records before decoding JSON.
      */
-    private static function matchesLine(string $line, ?string $search, ?string $requestId): bool
+    private static function matchesLine(string $line, ?string $search, LogQuery $query): bool
     {
+        if ($query->id !== null && self::id($line) !== $query->id) {
+            return false;
+        }
+
         if ($search !== null && mb_stripos($line, $search) === false) {
             return false;
         }
 
-        if ($requestId !== null && ! str_contains($line, $requestId)) {
+        if ($query->requestId !== null && ! str_contains($line, $query->requestId)) {
             return false;
         }
 
@@ -191,6 +369,10 @@ class LogStore
         }
 
         if ($query->requestId !== null && ($extra['request_id'] ?? null) !== $query->requestId) {
+            return false;
+        }
+
+        if ($query->traceIds !== [] && ! in_array($extra['trace_id'] ?? null, $query->traceIds, true)) {
             return false;
         }
 
@@ -223,12 +405,13 @@ class LogStore
      * @param  array<string, mixed>  $record
      * @return array<string, mixed>
      */
-    private static function formatEntry(array $record, string $line): array
+    private static function formatEntry(LogType $type, array $record, string $line): array
     {
         $extra = (array) ($record['extra'] ?? []);
 
         return [
-            'id' => substr(md5($line), 0, 16),
+            'id' => self::id($line),
+            'type' => $type->value,
             'datetime' => $record['datetime'] ?? null,
             'level' => strtolower((string) ($record['level_name'] ?? '')),
             'message' => $record['message'] ?? '',

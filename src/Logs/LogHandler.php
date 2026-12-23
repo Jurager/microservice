@@ -26,9 +26,16 @@ class LogHandler extends AbstractProcessingHandler
         $this->pushProcessor(fn (LogRecord $record): LogRecord => $record->with(extra: [...$record->extra, ...$this->store->origin()]));
     }
 
+    /**
+     * Keep the record, unless it repeats a failed task already recorded with its cause.
+     */
     protected function write(LogRecord $record): void
     {
-        $this->store->push($this->type, (string) $record->formatted);
+        if (str_starts_with($record->message, Recorder::EXIT_CODE_FAILURE)) {
+            return;
+        }
+
+        $this->store->push($this->type, (string) $record->formatted, $record->level);
     }
 
     protected function getDefaultFormatter(): FormatterInterface
