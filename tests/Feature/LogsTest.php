@@ -204,6 +204,19 @@ class LogsTest extends TestCase
         $this->assertSame(['Slow query, 300 ms: select 2'], array_column($this->records(LogType::Query), 'message'));
     }
 
+    public function test_queries_are_kept_without_their_values_when_asked(): void
+    {
+        $channels = new LogChannels($this->app->make(LogStore::class), $this->app, enabled: true, level: 'debug');
+        (new Recorder($channels, queryBindings: false))->subscribe($events = new Dispatcher($this->app));
+
+        $events->dispatch(new QueryExecuted('select * from users where phone = ?', ['+77011234567'], 3.0, DB::connection()));
+
+        $record = $this->records(LogType::Query)[0];
+
+        $this->assertSame('select * from users where phone = ?', $record['message']);
+        $this->assertArrayNotHasKey('bindings', $record['context']);
+    }
+
     public function test_jobs_are_kept_with_their_outcome(): void
     {
         $job = $this->job();

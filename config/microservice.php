@@ -349,6 +349,8 @@ return [
         // warnings. Faster queries are logged at the debug level.
         'slow_query' => (int) env('SERVICE_LOGS_SLOW_QUERY', 100),
 
+        'query_bindings' => (bool) env('SERVICE_LOGS_QUERY_BINDINGS', true),
+
         /*
         |----------------------------------------------------------------------
         | Log Components

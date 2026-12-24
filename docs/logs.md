@@ -10,7 +10,7 @@ The package keeps the latest log records of a service in Redis, next to stdout a
 | Type | Records |
 |---|---|
 | `laravel` | The application log: the package puts its `microservice` channel first in the default stack channel |
-| `query` | Database queries, as debug messages; queries taking `SERVICE_LOGS_SLOW_QUERY` milliseconds (default `100`) or more as warnings, such as `Slow query, 250 ms: select …` |
+| `query` | Database queries, as debug messages; queries taking `SERVICE_LOGS_SLOW_QUERY` milliseconds (default `100`) or more as warnings, such as `Slow query, 250 ms: select …`. Set `SERVICE_LOGS_QUERY_BINDINGS=false` to log statements with `?` in place of their values, for example in production |
 | `microservice` | Requests to other services (debug, errors for 5xx and failed connections), published and handled events. Reads of logs and successful reads of manifests are left out |
 | `queue` | Processed, released and failed jobs |
 | `schedule` | Finished and failed scheduled tasks |

@@ -64,11 +64,14 @@ class Recorder
 
     /**
      * @param  int  $slowQuery  Query duration in milliseconds that triggers a warning.
+     * @param  bool  $queryBindings  Whether queries are logged with their values.
      */
     public function __construct(
         private readonly LogChannels $channels,
         #[Config('microservice.logs.slow_query', 100)]
         private readonly int $slowQuery = 100,
+        #[Config('microservice.logs.query_bindings', true)]
+        private readonly bool $queryBindings = true,
     ) {
     }
 
@@ -137,13 +140,15 @@ class Recorder
         }
 
         $context = [];
+        $sql = $event->sql;
 
-        try {
-            $sql = $event->toRawSql();
-        } catch (Throwable) {
-            // Keep the original bindings if SQL interpolation fails.
-            $sql = $event->sql;
-            $context['bindings'] = $event->bindings;
+        if ($this->queryBindings) {
+            try {
+                $sql = $event->toRawSql();
+            } catch (Throwable) {
+                // Keep the original bindings if SQL interpolation fails.
+                $context['bindings'] = $event->bindings;
+            }
         }
 
         if ($connectTime > 0) {
