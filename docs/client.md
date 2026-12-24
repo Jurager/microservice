@@ -29,6 +29,14 @@ $response = Microservice::service('orders')
 
 Writes receive an `X-Request-Id` for [idempotency](security.md#idempotency).
 
+Encode a value before putting it into the path:
+
+```php
+Microservice::service('catalog')->get('/v1/products/'.rawurlencode($code));
+```
+
+A path with a `#` or a `.` or `..` segment answers 404 without being sent: an unencoded value could address another resource of the service. A path may carry its own query string, which is sent as it is, but then it takes no query parameters: together they answer 404 as well.
+
 ### Query parameters and headers
 
 ```php
@@ -41,6 +49,8 @@ $response = Microservice::service('catalog')
 ```
 
 `withQueryParameters()` overwrites duplicate keys. `mergeQueryParameters()` combines arrays and comma-separated values, producing `sort=name,price` here. Both omit null values.
+
+A request with more than 1000 query parameters answers 400 without being sent. PHP reads that many by default (`max_input_vars`) and silently drops the rest, so the parameters added last, such as the ones restricting what the caller may see, would not reach the service.
 
 ### Request bodies
 

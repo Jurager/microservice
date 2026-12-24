@@ -11,6 +11,8 @@ use Jurager\Microservice\Exceptions\ServiceRequestException;
 use Jurager\Microservice\Exceptions\ServiceUnavailableException;
 use Jurager\Microservice\Tracing\RequestId;
 use LogicException;
+use Symfony\Component\HttpKernel\Exception\BadRequestHttpException;
+use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 
 /**
  * Build an HTTP request to another service.
@@ -21,6 +23,11 @@ class PendingServiceRequest
      * HTTP methods treated as safe to retry.
      */
     private const array SAFE_METHODS = ['GET', 'HEAD', 'OPTIONS'];
+
+    /**
+     * The query parameters PHP reads by default (max_input_vars), silently dropping the rest.
+     */
+    private const int MAX_QUERY_PARAMETERS = 1000;
 
     protected string $method = 'GET';
 
@@ -107,6 +114,11 @@ class PendingServiceRequest
      */
     public function withMethod(string $method, string $path, ?array $json = null): static
     {
+        // A value put into the path unencoded could add a fragment or a dot segment and reach another resource.
+        if (str_contains($path, '#') || array_intersect(explode('/', explode('?', $path, 2)[0]), ['.', '..']) !== []) {
+            throw new NotFoundHttpException();
+        }
+
         $this->method = strtoupper($method);
         $this->path = $path;
         $this->json = $json;
@@ -500,7 +512,14 @@ class PendingServiceRequest
      */
     public function getQueryString(): string
     {
-        return http_build_query($this->getQuery(), '', '&', PHP_QUERY_RFC3986);
+        $query = http_build_query($this->getQuery(), '', '&', PHP_QUERY_RFC3986);
+
+        // Sent anyway, the parameters past the limit would never reach the service, whatever they restrict.
+        if (substr_count($query, '&') >= self::MAX_QUERY_PARAMETERS) {
+            throw new BadRequestHttpException('Too many query parameters.');
+        }
+
+        return $query;
     }
 
     /**
@@ -510,7 +529,16 @@ class PendingServiceRequest
     {
         $query = $this->getQueryString();
 
-        return $query === '' ? $this->path : $this->path.'?'.$query;
+        if ($query === '') {
+            return $this->path;
+        }
+
+        // A path with its own query takes no parameters: an unencoded value could have added that query.
+        if (str_contains($this->path, '?')) {
+            throw new NotFoundHttpException();
+        }
+
+        return $this->path.'?'.$query;
     }
 
     public function getJson(): ?array

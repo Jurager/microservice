@@ -12,7 +12,10 @@ use Jurager\Microservice\Exceptions\ServiceRequestException;
 use Jurager\Microservice\Tracing\RequestId;
 use LogicException;
 use Mockery;
+use PHPUnit\Framework\Attributes\DataProvider;
 use PHPUnit\Framework\TestCase;
+use Symfony\Component\HttpKernel\Exception\BadRequestHttpException;
+use Symfony\Component\HttpKernel\Exception\NotFoundHttpException;
 
 class PendingServiceRequestTest extends TestCase
 {
@@ -65,6 +68,54 @@ class PendingServiceRequestTest extends TestCase
 
         $this->assertSame('DELETE', $this->request->getMethod());
         $this->assertNull($this->request->getBody());
+    }
+
+    public static function pathsLeavingTheirResource(): array
+    {
+        return [
+            'a fragment' => ['/v1/products/phone#'],
+            'a dot segment' => ['/v1/categories/../imports'],
+        ];
+    }
+
+    #[DataProvider('pathsLeavingTheirResource')]
+    public function test_a_path_with_a_fragment_or_a_dot_segment_is_not_found(string $path): void
+    {
+        $this->expectException(NotFoundHttpException::class);
+
+        $this->request->get($path);
+    }
+
+    public function test_dots_inside_a_segment_stay_in_the_path(): void
+    {
+        $this->assertSame('/v1/entries/a..b', $this->request->get('/v1/entries/a..b')->getPath());
+    }
+
+    public function test_a_path_with_its_own_query_is_sent_as_it_is(): void
+    {
+        $this->assertSame('/v1/callback?z=1&a[]=2&path=../x', $this->request->post('/v1/callback?z=1&a[]=2&path=../x')->target());
+    }
+
+    public function test_a_path_with_its_own_query_takes_no_query_parameters(): void
+    {
+        $this->request->get('/v1/products/phone?include=prices')->withQueryParameters(['filter' => ['is_active' => 1]]);
+
+        $this->expectException(NotFoundHttpException::class);
+
+        $this->request->target();
+    }
+
+    public function test_a_query_longer_than_a_service_reads_is_refused(): void
+    {
+        $this->request->get('/v1/orders')->withQueryParameters(['ids' => array_fill(0, 1000, 1)]);
+
+        $this->assertSame(999, substr_count($this->request->getQueryString(), '&'));
+
+        $this->request->withQueryParameters(['filter' => ['status' => 'new']]);
+
+        $this->expectException(BadRequestHttpException::class);
+
+        $this->request->getQueryString();
     }
 
     public function test_a_write_gets_a_request_id_and_a_read_drops_it(): void
