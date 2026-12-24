@@ -92,7 +92,7 @@ class Idempotency
     }
 
     /**
-     * Scope the cache key to the request method, path and original ID.
+     * Scope the cache key to the request method, path, original ID and the authenticated user.
      */
     protected function key(Request $request, string $requestId): string
     {
@@ -102,6 +102,13 @@ class Idempotency
             ltrim($request->path(), '/'),
             RequestId::original($requestId),
         );
+
+        $user = $request->user()?->getAuthIdentifier();
+
+        // A response is never replayed to another user who learned the request ID.
+        if ($user !== null) {
+            $signature .= ' user:'.$user;
+        }
 
         return 'microservice:idempotency:'.sha1($signature);
     }

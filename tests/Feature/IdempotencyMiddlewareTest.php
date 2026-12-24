@@ -4,6 +4,7 @@ declare(strict_types=1);
 
 namespace Jurager\Microservice\Tests\Feature;
 
+use Illuminate\Auth\GenericUser;
 use Illuminate\Contracts\Cache\Repository as Cache;
 use Illuminate\Http\Request;
 use Jurager\Microservice\Http\Middleware\Idempotency;
@@ -137,6 +138,19 @@ class IdempotencyMiddlewareTest extends TestCase
         $this->postJson('/test/other', [], ['X-Request-Id' => $this->id(3)])
             ->assertStatus(201)
             ->assertJson(['other' => true])
+            ->assertHeaderMissing('X-Idempotency-Cache-Hit');
+    }
+
+    public function test_an_id_reused_by_another_user_is_processed(): void
+    {
+        $this->actingAs(new GenericUser(['id' => 1]))->postJson('/test/idempotent', [], ['X-Request-Id' => $this->id(4)])->assertStatus(201);
+
+        $this->actingAs(new GenericUser(['id' => 1]))->postJson('/test/idempotent', [], ['X-Request-Id' => $this->id(4)])
+            ->assertHeader('X-Idempotency-Cache-Hit', 'true');
+
+        $this->actingAs(new GenericUser(['id' => 2]))->postJson('/test/idempotent', [], ['X-Request-Id' => $this->id(4)])
+            ->assertStatus(201)
+            ->assertJson(['run' => 2])
             ->assertHeaderMissing('X-Idempotency-Cache-Hit');
     }
 

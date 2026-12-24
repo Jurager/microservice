@@ -34,6 +34,8 @@ The middleware handles `POST`, `PUT`, `PATCH`, and `DELETE`. Requests without an
 
 A repeated ID with the same method and path returns the cached response with `X-Idempotency-Cache-Hit: true`. Responses are retained for `SERVICE_IDEMPOTENCY_TTL` seconds (default `86400`).
 
+When the request is authenticated, the response is replayed only to the same user: put the middleware after authentication.
+
 ### Concurrent requests
 
 Concurrent duplicates return the completed response or `409 Conflict`. Set `SERVICE_IDEMPOTENCY_LOCK_TIMEOUT` (default `10`) to cover the expected processing time, in seconds.
