@@ -80,4 +80,33 @@ class ServiceConnectionsTest extends TestCase
             $this->assertSame(['GET /orders', 'POST /break'], $this->request('get', '/log')->send()->json());
         }
     }
+
+    public function test_a_response_cut_off_mid_body_is_a_transport_failure_whatever_its_status(): void
+    {
+        foreach ([200, 404, 500] as $status) {
+            try {
+                $this->request('get', "/cut/{$status}")->withoutThrowing()->send();
+                $this->fail("The response cut off with status {$status} was returned.");
+            } catch (ServiceUnavailableException) {
+                $this->addToAssertionCount(1);
+            }
+        }
+    }
+
+    public function test_parallel_requests_fail_on_a_response_cut_off_mid_body(): void
+    {
+        $this->expectException(ServiceUnavailableException::class);
+
+        $this->app->make(ServiceClient::class)->parallel([
+            $this->request('get', '/orders'),
+            $this->request('get', '/cut/200'),
+        ]);
+    }
+
+    public function test_chunked_reads_fail_on_a_response_cut_off_mid_body(): void
+    {
+        $this->expectException(ServiceUnavailableException::class);
+
+        $this->request('get', '/cut/200')->chunk([1], static fn (PendingServiceRequest $request): PendingServiceRequest => $request);
+    }
 }

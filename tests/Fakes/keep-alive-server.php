@@ -2,7 +2,8 @@
 
 declare(strict_types=1);
 
-// Answers with the number of the connection asked over; /break drops it without an answer, /log lists what was asked.
+// Answers with the number of the connection asked over; /break drops it without an answer,
+// /cut/<status> drops it mid-body, /log lists what was asked.
 $server = stream_socket_server('tcp://127.0.0.1:0');
 $clients = $numbers = $log = [];
 $accepted = 0;
@@ -33,7 +34,11 @@ while (true) {
             $log[] = "{$method} {$path}";
         }
 
-        if ($request === '' || $path === '/break') {
+        if (preg_match('#^/cut/(\d{3})#', $path, $cut)) {
+            fwrite($socket, "HTTP/1.1 {$cut[1]} Cut\r\nContent-Type: application/json\r\nContent-Length: 500\r\n\r\n{\"data\":[");
+        }
+
+        if ($request === '' || $path === '/break' || $cut) {
             unset($clients[(int) $socket]);
             fclose($socket);
 

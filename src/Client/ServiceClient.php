@@ -5,6 +5,8 @@ declare(strict_types=1);
 namespace Jurager\Microservice\Client;
 
 use Closure;
+use GuzzleHttp\Exception\ConnectException;
+use GuzzleHttp\Exception\RequestException;
 use GuzzleHttp\Exception\TransferException;
 use GuzzleHttp\Promise\Create;
 use GuzzleHttp\Promise\PromiseInterface;
@@ -181,7 +183,7 @@ class ServiceClient
      */
     protected function configure(PendingRequest $http, PendingServiceRequest $request): PendingRequest
     {
-        $http->setHandler(self::$handler ??= Utils::chooseHandler())
+        $http->setHandler(self::$handler ??= self::handler())
             ->withOptions(['curl' => [
                 CURLOPT_MAXLIFETIME_CONN => 30,
                 CURLOPT_FRESH_CONNECT => ! $request->isRepeatable(),
@@ -236,6 +238,24 @@ class ServiceClient
         $this->memo()->remember($request, $response);
 
         return $response;
+    }
+
+    /**
+     * Guzzle's handler, where a response cut off mid-body fails like a lost connection.
+     */
+    private static function handler(): Closure
+    {
+        $handler = Utils::chooseHandler();
+
+        return static fn (RequestInterface $request, array $options): PromiseInterface => $handler($request, $options)->otherwise(
+            static function (mixed $reason): PromiseInterface {
+                if ($reason instanceof RequestException && $reason->hasResponse()) {
+                    $reason = new ConnectException($reason->getMessage(), $reason->getRequest(), $reason, $reason->getHandlerContext());
+                }
+
+                return Create::rejectionFor($reason);
+            },
+        );
     }
 
     /**
